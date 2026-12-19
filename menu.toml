@@ -1,0 +1,27 @@
+[theme]
+bg = [0.06, 0.06, 0.08, 0.25]
+slice = [0.14, 0.15, 0.19, 0.90]
+hover = [0.24, 0.54, 0.95, 0.95]
+border = [1.0, 1.0, 1.0, 0.35]
+text = [0.95, 0.96, 0.98, 1.0]
+inner_radius = 42
+outer_radius = 126
+deadzone = 26
+
+[profiles.default]
+items = [
+  { label = "Term", exec = ["foot"] },
+  { label = "Krita", exec = ["krita"] },
+  { label = "Browser", exec = ["firefox"] },
+  { label = "Sway", submenu = "sway_tools" },
+  { label = "Files", exec = ["thunar"] },
+  { label = "Notes", exec = ["foot", "-e", "nvim"] },
+]
+
+[profiles.sway_tools]
+items = [
+  { label = "Reload", exec = ["swaymsg", "reload"] },
+  { label = "Lock", exec = ["swaylock"] },
+  { label = "Pick", exec = ["grim", "-g", "$(slurp)", "-"] },
+  { label = "Vol+", exec = ["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "5%+"] },
+]
