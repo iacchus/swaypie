@@ -1,3 +1,3 @@
-"""swaypie — Launcher radial em GtkLayerShell + Cairo."""
+"""swaypie — Radial launcher using GtkLayerShell + Cairo."""
 
 __version__ = "0.1.0"

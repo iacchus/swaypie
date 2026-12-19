@@ -31,13 +31,13 @@ def resolve_icon_cache_dir(
     cfg: dict[str, Any] | None = None,
     cli_override: Path | None = None,
 ) -> Path:
-    """Resolve o diretório persistente de ícones dentro do projeto.
+    """Resolve the persistent icon directory inside the project.
 
-    Ordem de precedência:
-    1. --icon-cache (CLI)
-    2. variável de ambiente SWAYPIE_ICON_CACHE
-    3. chave `icon_cache` (ou `[icons].cache_dir`) no menu.toml
-    4. `<pasta-do-menu.toml>/assets/icons` (dentro do projeto)
+    Precedence order:
+    1. --icon-cache (CLI flag)
+    2. SWAYPIE_ICON_CACHE environment variable
+    3. `icon_cache` key (or `[icons].cache_dir`) in menu.toml
+    4. `<menu.toml-dir>/assets/icons` (inside the project)
     """
     if cli_override is not None:
         return cli_override.expanduser()
@@ -160,7 +160,7 @@ def run_overlay(
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
 
     class IconResolver:
-        """Resolve ícones sem bloquear o loop de desenho (usa cache persistente do projeto)."""
+        """Resolve icons without blocking the draw loop (uses persistent project cache)."""
 
         def __init__(self, cache_dir: Path) -> None:
             self.cache_dir = cache_dir
@@ -283,7 +283,7 @@ def run_overlay(
 
             profiles = self.config.get("profiles", {})
             if prof not in profiles:
-                return {"ok": False, "error": f"Perfil '{prof}' não encontrado."}
+                return {"ok": False, "error": f"Profile '{prof}' not found."}
 
             self._last_open_monotonic_us = now
             self.active_profile = prof
@@ -390,7 +390,7 @@ def run_overlay(
             return True
 
     class SocketOverlayServer:
-        """Servidor AF_UNIX integrado ao main loop do GTK via GLib.io_add_watch."""
+        """AF_UNIX server integrated into the GTK main loop via GLib.io_add_watch."""
 
         def __init__(self, s_path: Path, c_path: Path, window: RadialOverlayWindow) -> None:
             self.sock_path = s_path
@@ -409,7 +409,7 @@ def run_overlay(
                         probe.connect(str(self.sock_path))
                         probe.sendall(b'{"cmd":"ping"}\n')
                         if probe.recv(128):
-                            raise RuntimeError(f"Já existe um servidor ativo em {self.sock_path}")
+                            raise RuntimeError(f"Another server is already running at {self.sock_path}")
                 except OSError:
                     self.sock_path.unlink(missing_ok=True)
 
@@ -461,11 +461,11 @@ def run_overlay(
 
         def _handle_message(self, raw: str) -> dict[str, Any]:
             if not raw:
-                return {"ok": False, "error": "mensagem vazia"}
+                return {"ok": False, "error": "empty message"}
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError as exc:
-                return {"ok": False, "error": f"JSON inválido: {exc}"}
+                return {"ok": False, "error": f"invalid JSON: {exc}"}
 
             cmd = str(msg.get("cmd", "")).lower()
             if cmd == "ping":
@@ -481,7 +481,7 @@ def run_overlay(
                 try:
                     cfg = tomllib.loads(self.config_path.read_text(encoding="utf-8"))
                 except OSError as exc:
-                    return {"ok": False, "error": f"falha ao ler config: {exc}"}
+                    return {"ok": False, "error": f"failed to read config: {exc}"}
                 new_cache = resolve_icon_cache_dir(self.config_path, cfg, icon_cache_override)
                 self.window.reload_config(cfg, new_cache)
                 return {
@@ -492,7 +492,7 @@ def run_overlay(
             if cmd == "quit":
                 GLib.idle_add(Gtk.main_quit)
                 return {"ok": True, "stopping": True}
-            return {"ok": False, "error": f"comando desconhecido: {cmd}"}
+            return {"ok": False, "error": f"unknown command: {cmd}"}
 
         def stop(self) -> None:
             if self.watch_id is not None:
@@ -542,18 +542,18 @@ def run_overlay(
 
 @click.group()
 @click.option("--config", "config_path", type=click.Path(path_type=Path), default=DEFAULT_CONFIG, show_default=True)
-@click.option("--socket", "socket_path", type=click.Path(path_type=Path), default=None, help="Caminho do UNIX socket.")
+@click.option("--socket", "socket_path", type=click.Path(path_type=Path), default=None, help="Path to the UNIX socket.")
 @click.option(
     "--icon-cache",
     "icon_cache",
     type=click.Path(path_type=Path),
     default=None,
     envvar="SWAYPIE_ICON_CACHE",
-    help="Diretório persistente de ícones (padrão: icon_cache no menu.toml ou <projeto>/assets/icons).",
+    help="Persistent icon directory (default: icon_cache in menu.toml or <project>/assets/icons).",
 )
 @click.pass_context
 def cli(ctx: click.Context, config_path: Path, socket_path: Path | None, icon_cache: Path | None) -> None:
-    """swaypie — Launcher radial em GtkLayerShell + Cairo com CLI click."""
+    """swaypie — Radial launcher using GtkLayerShell + Cairo with Click CLI."""
     ctx.ensure_object(dict)
     ctx.obj["config_path"] = config_path
     ctx.obj["socket_path"] = socket_path or default_socket_path()
@@ -568,11 +568,11 @@ def cli(ctx: click.Context, config_path: Path, socket_path: Path | None, icon_ca
     type=click.Choice(["socket", "spawn", "auto"], case_sensitive=False),
     default="socket",
     show_default=True,
-    help="socket (padrão): usa instância residente; spawn: abre processo curto; auto: tenta socket com fallback.",
+    help="socket (default): use resident server; spawn: launch one-shot process; auto: try socket then spawn.",
 )
 @click.pass_context
 def open_cmd(ctx: click.Context, profile: str, release_button: int | None, transport: str) -> None:
-    """Abre um perfil do menu radial."""
+    """Open a radial menu profile."""
     cfg_path: Path = ctx.obj["config_path"]
     sock_path: Path = ctx.obj["socket_path"]
     icon_cache: Path | None = ctx.obj["icon_cache"]
@@ -585,7 +585,7 @@ def open_cmd(ctx: click.Context, profile: str, release_button: int | None, trans
             return
         if mode == "socket":
             raise click.ClickException(
-                f"Overlay residente indisponível em {sock_path} (use --transport auto ou spawn)."
+                f"Resident overlay unavailable at {sock_path} (use --transport auto or spawn)."
             )
 
     _spawn_overlay(cfg_path, profile, release_button, icon_cache=icon_cache)
@@ -594,29 +594,29 @@ def open_cmd(ctx: click.Context, profile: str, release_button: int | None, trans
 @cli.command("close")
 @click.pass_context
 def close_cmd(ctx: click.Context) -> None:
-    """Fecha o menu radial aberto no servidor residente."""
+    """Close the open radial menu on the resident server."""
     resp = _send_socket(ctx.obj["socket_path"], {"cmd": "close"})
     if not resp or not resp.get("ok"):
-        raise click.ClickException(f"Falha ao fechar menu em {ctx.obj['socket_path']}")
+        raise click.ClickException(f"Failed to close menu at {ctx.obj['socket_path']}")
 
 
 @cli.command("reload")
 @click.pass_context
 def reload_cmd(ctx: click.Context) -> None:
-    """Recarrega o menu.toml no servidor residente sem reiniciar."""
+    """Reload menu.toml on the resident server without restarting."""
     resp = _send_socket(ctx.obj["socket_path"], {"cmd": "reload"})
     if not resp or not resp.get("ok"):
-        raise click.ClickException(f"Falha ao recarregar config em {ctx.obj['socket_path']}")
-    click.echo(f"Recarregado: {resp.get('reloaded')} (icon_cache={resp.get('icon_cache')})")
+        raise click.ClickException(f"Failed to reload config at {ctx.obj['socket_path']}")
+    click.echo(f"Reloaded: {resp.get('reloaded')} (icon_cache={resp.get('icon_cache')})")
 
 
 @cli.command("serve")
 @click.option("--profile", default="default", show_default=True)
 @click.option("--release-button", type=int, default=None)
-@click.option("--once", is_flag=True, help="Abre uma vez e encerra (modo spawn).")
+@click.option("--once", is_flag=True, help="Open once and exit (spawn mode).")
 @click.pass_context
 def serve_cmd(ctx: click.Context, profile: str, release_button: int | None, once: bool) -> None:
-    """Inicia o servidor residente em UNIX socket (ou abre uma vez com --once)."""
+    """Start the resident UNIX socket server (or open once with --once)."""
     run_overlay(
         config_path=ctx.obj["config_path"],
         sock_path=ctx.obj["socket_path"],
@@ -629,14 +629,14 @@ def serve_cmd(ctx: click.Context, profile: str, release_button: int | None, once
 
 @cli.group("icons")
 def icons_group() -> None:
-    """Gerencia cache e sincronização de ícones remotos."""
+    """Manage persistent cache and remote icon syncing."""
 
 
 @icons_group.command("sync")
-@click.option("--force", is_flag=True, help="Rebaixa mesmo se já existir no cache.")
+@click.option("--force", is_flag=True, help="Re-download even if already present in the cache.")
 @click.pass_context
 def icons_sync(ctx: click.Context, force: bool) -> None:
-    """Baixa todas as URLs de ícone definidas no menu.toml para o cache persistente."""
+    """Download all icon URLs defined in menu.toml into the persistent cache."""
     cfg_path: Path = ctx.obj["config_path"]
     cfg = tomllib.loads(cfg_path.read_text(encoding="utf-8"))
     cache_dir = resolve_icon_cache_dir(cfg_path, cfg, ctx.obj["icon_cache"])
@@ -648,7 +648,7 @@ def icons_sync(ctx: click.Context, force: bool) -> None:
         if item.get("icon_url")
     ]
     if not urls:
-        click.echo(f"Nenhuma icon_url encontrada. Diretório configurado: {cache_dir}")
+        click.echo(f"No icon_url entries found. Configured directory: {cache_dir}")
         return
 
     ok = 0
@@ -658,8 +658,8 @@ def icons_sync(ctx: click.Context, force: bool) -> None:
             click.echo(f"[ok] {url} -> {dest}")
             ok += 1
         except Exception as exc:
-            click.echo(f"[erro] {url}: {exc}", err=True)
-    click.echo(f"Concluído: {ok}/{len(urls)} ícones em {cache_dir}")
+            click.echo(f"[error] {url}: {exc}", err=True)
+    click.echo(f"Done: {ok}/{len(urls)} icons in {cache_dir}")
 
 
 if __name__ == "__main__":
