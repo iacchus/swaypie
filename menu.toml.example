@@ -1,0 +1,19 @@
+# Exemplo de configuração para o swaypie
+# O diretório de ícones pode ser definido aqui (relativo ao arquivo menu.toml),
+# pela variável de ambiente SWAYPIE_ICON_CACHE, ou pela flag --icon-cache.
+icon_cache = "assets/icons"
+
+[profiles.default]
+items = [
+  { label = "Krita", exec = ["krita"], icon_theme = "krita", glyph = "󰏘" },
+  { label = "Terminal", exec = ["alacritty"], icon_theme = "utilities-terminal", glyph = "" },
+  { label = "Arquivos", exec = ["pcmanfm"], icon_theme = "system-file-manager", glyph = "" },
+  { label = "Navegador", exec = ["firefox"], icon_theme = "firefox", glyph = "󰈹" },
+  { label = "Ferramentas", submenu = "tools", glyph = "󰒓" },
+]
+
+[profiles.tools]
+items = [
+  { label = "Voltar", submenu = "default", glyph = "" },
+  { label = "Waybar", exec = ["killall", "-SIGUSR1", "waybar"], glyph = "󰍜" },
+]

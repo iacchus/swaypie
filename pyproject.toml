@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swaypie"
+version = "0.1.0"
+description = "Launcher radial (estilo Krita/Concepts) para Sway/Wayland em GtkLayerShell + Cairo com CLI click e UNIX socket."
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+]
+
+[project.scripts]
+swaypie = "swaypie.cli:cli"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
