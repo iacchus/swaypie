@@ -1,0 +1,14 @@
+[Unit]
+Description=Swaypie Radial Menu Resident Server
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.venv/bin/swaypie serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -252,6 +252,10 @@ def run_overlay(
             self.selected: int = -1
             self._last_open_monotonic_us = 0
             self.debounce_us = 120_000
+            self._open_seq = 0
+            self._probe_windows: list[Gtk.Window] = []
+            self._probe_timeout_id: int | None = None
+            self._center_fallback_id: int | None = None
 
             self.set_app_paintable(True)
             self.set_decorated(False)
@@ -291,6 +295,8 @@ def run_overlay(
             self.drawing_area.connect("button-release-event", self.on_button_release)
             self.add(self.drawing_area)
 
+            self.connect("configure-event", self.on_configure)
+            self.connect("map-event", self.on_map)
             self.connect("key-press-event", self.on_key_press)
             self.connect("delete-event", self.on_delete_event)
 
@@ -316,6 +322,154 @@ def run_overlay(
                     self.selected = -1
                 self.drawing_area.queue_draw()
 
+        def _cancel_pending_timers(self) -> None:
+            if self._probe_timeout_id is not None:
+                GLib.source_remove(self._probe_timeout_id)
+                self._probe_timeout_id = None
+            if self._center_fallback_id is not None:
+                GLib.source_remove(self._center_fallback_id)
+                self._center_fallback_id = None
+
+        def _destroy_probes(self) -> None:
+            for pwin in self._probe_windows:
+                try:
+                    pwin.destroy()
+                except Exception:
+                    pass
+            self._probe_windows.clear()
+
+        def _detect_focused_monitor(self) -> Gdk.Monitor | None:
+            display = Gdk.Display.get_default()
+            if display is None or display.get_n_monitors() <= 0:
+                return None
+            try:
+                raw = subprocess.check_output(["swaymsg", "-t", "get_outputs", "-r"], timeout=0.15)
+                outputs = json.loads(raw)
+                for out in outputs:
+                    if out.get("focused"):
+                        rect = out.get("rect") or {}
+                        rx, ry = int(rect.get("x", 0)), int(rect.get("y", 0))
+                        for idx in range(display.get_n_monitors()):
+                            mon = display.get_monitor(idx)
+                            if mon is not None:
+                                g = mon.get_geometry()
+                                if int(g.x) == rx and int(g.y) == ry:
+                                    return mon
+            except Exception:
+                pass
+            return display.get_primary_monitor() or display.get_monitor(0)
+
+        def _try_capture_pointer(self) -> bool:
+            if not self.is_visible_menu or self.cx is not None:
+                return self.cx is not None
+            alloc = self.drawing_area.get_allocation()
+            if alloc.width <= 1 or alloc.height <= 1:
+                return False
+            gdk_win = self.drawing_area.get_window() or self.get_window()
+            if gdk_win is None:
+                return False
+            display = gdk_win.get_display()
+            seat = display.get_default_seat() if display else None
+            pointer = seat.get_pointer() if seat else None
+            if pointer is None:
+                return False
+            try:
+                _win, px, py, _mask = gdk_win.get_device_position(pointer)
+            except Exception:
+                return False
+            if (px != 0 or py != 0) and 0 <= px <= alloc.width and 0 <= py <= alloc.height:
+                self.cx = float(px)
+                self.cy = float(py)
+                self.drawing_area.queue_draw()
+                return True
+            return False
+
+        def _show_on_monitor(self, mon: Gdk.Monitor | None, seq: int) -> None:
+            if seq != self._open_seq or not self.is_visible_menu:
+                return
+            if GtkLayerShell is not None and mon is not None:
+                try:
+                    GtkLayerShell.set_monitor(self, mon)
+                except Exception:
+                    pass
+            self.show_all()
+            self.present()
+            self._try_capture_pointer()
+            self.drawing_area.queue_draw()
+            self._center_fallback_id = GLib.timeout_add(90, self._fallback_center_if_needed, seq)
+
+        def _fallback_center_if_needed(self, seq: int) -> bool:
+            self._center_fallback_id = None
+            if seq != self._open_seq or not self.is_visible_menu or self.cx is not None:
+                return False
+            if self._try_capture_pointer():
+                return False
+            alloc = self.drawing_area.get_allocation()
+            if alloc.width > 1 and alloc.height > 1:
+                self.cx = alloc.width / 2.0
+                self.cy = alloc.height / 2.0
+                self.drawing_area.queue_draw()
+            return False
+
+        def _on_probe_event(self, widget: Gtk.Widget, event: Any, mon: Gdk.Monitor, seq: int) -> bool:
+            if seq != self._open_seq or not self.is_visible_menu:
+                return False
+            alloc = widget.get_allocation()
+            if alloc.width <= 1 or alloc.height <= 1:
+                return False
+            ex, ey = float(event.x), float(event.y)
+            if ex == 0.0 and ey == 0.0:
+                return False
+            self._cancel_pending_timers()
+            self._destroy_probes()
+            self.cx = ex
+            self.cy = ey
+            self._show_on_monitor(mon, seq)
+            return True
+
+        def _on_probe_timeout(self, seq: int) -> bool:
+            self._probe_timeout_id = None
+            if seq != self._open_seq or not self.is_visible_menu:
+                return False
+            self._destroy_probes()
+            self._show_on_monitor(self._detect_focused_monitor(), seq)
+            return False
+
+        def _start_multimonitor_probe(self, display: Gdk.Display, seq: int) -> None:
+            self._destroy_probes()
+            for idx in range(display.get_n_monitors()):
+                mon = display.get_monitor(idx)
+                if mon is None:
+                    continue
+                pwin = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+                pwin.set_decorated(False)
+                pwin.set_app_paintable(True)
+                screen = pwin.get_screen()
+                visual = screen.get_rgba_visual() if screen else None
+                if visual is not None:
+                    pwin.set_visual(visual)
+                if GtkLayerShell is not None:
+                    GtkLayerShell.init_for_window(pwin)
+                    GtkLayerShell.set_layer(pwin, GtkLayerShell.Layer.OVERLAY)
+                    GtkLayerShell.set_keyboard_mode(pwin, GtkLayerShell.KeyboardMode.NONE)
+                    GtkLayerShell.set_exclusive_zone(pwin, -1)
+                    for anchor in (
+                        GtkLayerShell.Edge.TOP,
+                        GtkLayerShell.Edge.BOTTOM,
+                        GtkLayerShell.Edge.LEFT,
+                        GtkLayerShell.Edge.RIGHT,
+                    ):
+                        GtkLayerShell.set_anchor(pwin, anchor, True)
+                    GtkLayerShell.set_monitor(pwin, mon)
+                area = Gtk.DrawingArea()
+                area.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+                area.connect("enter-notify-event", self._on_probe_event, mon, seq)
+                area.connect("motion-notify-event", self._on_probe_event, mon, seq)
+                pwin.add(area)
+                self._probe_windows.append(pwin)
+                pwin.show_all()
+            self._probe_timeout_id = GLib.timeout_add(80, self._on_probe_timeout, seq)
+
         def open_profile(self, prof: str, rel_btn: int | None = None) -> dict[str, Any]:
             now = GLib.get_monotonic_time()
             if self.is_visible_menu and (now - self._last_open_monotonic_us) < self.debounce_us:
@@ -325,6 +479,10 @@ def run_overlay(
             if prof not in profiles:
                 return {"ok": False, "error": f"Profile '{prof}' not found."}
 
+            self._cancel_pending_timers()
+            self._destroy_probes()
+            self._open_seq += 1
+            seq = self._open_seq
             self._last_open_monotonic_us = now
             self.active_profile = prof
             self.release_button = rel_btn
@@ -334,12 +492,17 @@ def run_overlay(
             self.selected = -1
             self.is_visible_menu = True
 
-            self.show_all()
-            self.present()
-            self.drawing_area.queue_draw()
+            display = Gdk.Display.get_default()
+            if GtkLayerShell is not None and display is not None and display.get_n_monitors() > 1:
+                self._start_multimonitor_probe(display, seq)
+            else:
+                self._show_on_monitor(self._detect_focused_monitor(), seq)
             return {"ok": True, "profile": prof}
 
         def close_menu(self) -> dict[str, Any]:
+            self._open_seq += 1
+            self._cancel_pending_timers()
+            self._destroy_probes()
             self.is_visible_menu = False
             self.cx = None
             self.cy = None
@@ -394,11 +557,27 @@ def run_overlay(
             self.close_menu()
             return True
 
-        def on_enter(self, _widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
+        def on_configure(self, *_args: Any) -> bool:
+            if self.is_visible_menu and self.cx is None:
+                self._try_capture_pointer()
+            return False
+
+        def on_map(self, *_args: Any) -> bool:
+            if self.is_visible_menu and self.cx is None:
+                GLib.idle_add(self._try_capture_pointer)
+            return False
+
+        def on_enter(self, widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
             if not self.is_visible_menu:
                 return False
             if self.cx is None:
-                self.cx, self.cy = float(event.x), float(event.y)
+                alloc = widget.get_allocation()
+                if alloc.width <= 1 or alloc.height <= 1:
+                    return False
+                ex, ey = float(event.x), float(event.y)
+                if ex == 0.0 and ey == 0.0:
+                    return False
+                self.cx, self.cy = ex, ey
                 self.drawing_area.queue_draw()
             return False
 
