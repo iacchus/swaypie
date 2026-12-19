@@ -3,11 +3,21 @@
 # via the SWAYPIE_ICON_CACHE environment variable, or via --icon-cache.
 icon_cache = "assets/icons"
 
+[theme]
+bg = [0.06, 0.06, 0.08, 0.25]
+slice = [0.11, 0.13, 0.18, 0.92]
+hover = [0.24, 0.54, 0.95, 0.95]
+border = [0.35, 0.65, 0.95, 0.55]
+text = [0.90, 0.94, 0.98, 0.96]
+inner_radius = 52
+outer_radius = 168
+deadzone = 26
+
 [profiles.default]
 items = [
   { label = "Krita", exec = ["krita"], icon_theme = "krita", glyph = "󰏘" },
-  { label = "Terminal", exec = ["alacritty"], icon_theme = "utilities-terminal", glyph = "" },
-  { label = "Files", exec = ["pcmanfm"], icon_theme = "system-file-manager", glyph = "" },
+  { label = "Terminal", exec = ["foot"], icon_theme = "utilities-terminal", glyph = "" },
+  { label = "Files", exec = ["thunar"], icon_theme = "system-file-manager", glyph = "" },
   { label = "Browser", exec = ["firefox"], icon_theme = "firefox", glyph = "󰈹" },
   { label = "Tools", submenu = "tools", glyph = "󰒓" },
 ]

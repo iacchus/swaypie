@@ -55,6 +55,21 @@ def resolve_icon_cache_dir(
     return config_path.resolve().parent / DEFAULT_ICON_SUBDIR
 
 
+def compute_selected_slice(
+    dx: float,
+    dy: float,
+    item_count: int,
+    deadzone: float = 26.0,
+    angle_offset: float = -math.pi / 2.0,
+) -> int:
+    """Return the hovered slice index, or -1 if inside deadzone or empty."""
+    if item_count <= 0 or math.hypot(dx, dy) < deadzone:
+        return -1
+    angle = (math.atan2(dy, dx) - angle_offset) % (2.0 * math.pi)
+    step = (2.0 * math.pi) / item_count
+    return int(angle // step) % item_count
+
+
 def _send_socket(sock_path: Path, payload: dict[str, Any], timeout: float = 0.25) -> dict[str, Any] | None:
     if not sock_path.exists():
         return None
@@ -125,7 +140,7 @@ def _download_icon(url: str, cache_dir: Path, force: bool = False, timeout: floa
         if existing.exists() and not force:
             return existing
 
-    req = Request(url, headers={"User-Agent": "swaypie/0.1"})
+    req = Request(url, headers={"User-Agent": "swaypie/0.2"})
     with urlopen(req, timeout=timeout) as resp:
         data = resp.read()
         content_type = resp.headers.get("Content-Type", "")
@@ -220,6 +235,8 @@ def run_overlay(
             self._pixbuf_cache.clear()
 
     class RadialOverlayWindow(Gtk.Window):
+        ANGLE_OFFSET = -math.pi / 2.0
+
         def __init__(self, config: dict[str, Any], icons: IconResolver, exit_on_close: bool = False) -> None:
             super().__init__(type=Gtk.WindowType.TOPLEVEL)
             self.config = config
@@ -229,6 +246,10 @@ def run_overlay(
             self.active_profile = "default"
             self.release_button: int | None = None
             self.is_visible_menu = False
+            self.stack: list[tuple[str, list[dict[str, Any]]]] = []
+            self.cx: float | None = None
+            self.cy: float | None = None
+            self.selected: int = -1
             self._last_open_monotonic_us = 0
             self.debounce_us = 120_000
 
@@ -245,7 +266,7 @@ def run_overlay(
             if GtkLayerShell is not None:
                 GtkLayerShell.init_for_window(self)
                 GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
-                GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
+                GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
                 GtkLayerShell.set_exclusive_zone(self, -1)
                 for anchor in (
                     GtkLayerShell.Edge.TOP,
@@ -257,12 +278,15 @@ def run_overlay(
 
             self.drawing_area = Gtk.DrawingArea()
             self.drawing_area.add_events(
-                Gdk.EventMask.POINTER_MOTION_MASK
+                Gdk.EventMask.ENTER_NOTIFY_MASK
+                | Gdk.EventMask.POINTER_MOTION_MASK
                 | Gdk.EventMask.BUTTON_PRESS_MASK
                 | Gdk.EventMask.BUTTON_RELEASE_MASK
                 | Gdk.EventMask.KEY_PRESS_MASK
             )
             self.drawing_area.connect("draw", self.on_draw)
+            self.drawing_area.connect("enter-notify-event", self.on_enter)
+            self.drawing_area.connect("motion-notify-event", self.on_motion)
             self.drawing_area.connect("button-press-event", self.on_button_press)
             self.drawing_area.connect("button-release-event", self.on_button_release)
             self.add(self.drawing_area)
@@ -270,10 +294,26 @@ def run_overlay(
             self.connect("key-press-event", self.on_key_press)
             self.connect("delete-event", self.on_delete_event)
 
+        @property
+        def theme(self) -> dict[str, Any]:
+            t = self.config.get("theme", {})
+            return t if isinstance(t, dict) else {}
+
+        @property
+        def current_items(self) -> list[dict[str, Any]]:
+            if not self.stack:
+                return []
+            return self.stack[-1][1]
+
         def reload_config(self, config: dict[str, Any], cache_dir: Path) -> None:
             self.config = config
             self.icons.set_cache_dir(cache_dir)
             if self.is_visible_menu:
+                profiles = self.config.get("profiles", {})
+                if self.active_profile in profiles:
+                    items = profiles[self.active_profile].get("items", [])
+                    self.stack = [(self.active_profile, items)]
+                    self.selected = -1
                 self.drawing_area.queue_draw()
 
         def open_profile(self, prof: str, rel_btn: int | None = None) -> dict[str, Any]:
@@ -288,6 +328,10 @@ def run_overlay(
             self._last_open_monotonic_us = now
             self.active_profile = prof
             self.release_button = rel_btn
+            self.stack = [(prof, list(profiles[prof].get("items", [])))]
+            self.cx = None
+            self.cy = None
+            self.selected = -1
             self.is_visible_menu = True
 
             self.show_all()
@@ -297,30 +341,114 @@ def run_overlay(
 
         def close_menu(self) -> dict[str, Any]:
             self.is_visible_menu = False
+            self.cx = None
+            self.cy = None
+            self.selected = -1
+            self.stack.clear()
             self.hide()
             if self.exit_on_close:
                 Gtk.main_quit()
             return {"ok": True}
 
+        def _update_selection(self, x: float, y: float) -> None:
+            if self.cx is None or self.cy is None:
+                self.cx, self.cy = x, y
+            dx = x - self.cx
+            dy = y - self.cy
+            deadzone = float(self.theme.get("deadzone", 26.0))
+            new_sel = compute_selected_slice(
+                dx,
+                dy,
+                len(self.current_items),
+                deadzone=deadzone,
+                angle_offset=self.ANGLE_OFFSET,
+            )
+            if new_sel != self.selected:
+                self.selected = new_sel
+            self.drawing_area.queue_draw()
+
+        def activate_selected(self) -> None:
+            items = self.current_items
+            if self.selected < 0 or self.selected >= len(items):
+                self.close_menu()
+                return
+
+            item = items[self.selected]
+            submenu = item.get("submenu")
+            profiles = self.config.get("profiles", {})
+            if submenu and submenu in profiles:
+                self.stack.append((submenu, list(profiles[submenu].get("items", []))))
+                self.selected = -1
+                self.drawing_area.queue_draw()
+                return
+
+            cmd = item.get("exec")
+            if cmd:
+                if isinstance(cmd, str):
+                    subprocess.Popen(cmd, shell=True, start_new_session=True)
+                else:
+                    subprocess.Popen([str(part) for part in cmd], start_new_session=True)
+            self.close_menu()
+
         def on_delete_event(self, *_args: Any) -> bool:
             self.close_menu()
+            return True
+
+        def on_enter(self, _widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
+            if not self.is_visible_menu:
+                return False
+            if self.cx is None:
+                self.cx, self.cy = float(event.x), float(event.y)
+                self.drawing_area.queue_draw()
+            return False
+
+        def on_motion(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
+            if not self.is_visible_menu:
+                return False
+            self._update_selection(float(event.x), float(event.y))
             return True
 
         def on_key_press(self, _widget: Gtk.Widget, event: Gdk.EventKey) -> bool:
             if event.keyval == Gdk.KEY_Escape:
                 self.close_menu()
                 return True
+            if event.keyval in (Gdk.KEY_BackSpace, Gdk.KEY_Left):
+                if len(self.stack) > 1:
+                    self.stack.pop()
+                    self.selected = -1
+                    self.drawing_area.queue_draw()
+                else:
+                    self.close_menu()
+                return True
+            if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+                self.activate_selected()
+                return True
             return False
 
         def on_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
+            if self.cx is None:
+                self._update_selection(float(event.x), float(event.y))
+
             if event.button == 3:
-                self.close_menu()
+                if len(self.stack) > 1:
+                    self.stack.pop()
+                    self.selected = -1
+                    self.drawing_area.queue_draw()
+                else:
+                    self.close_menu()
                 return True
+
+            if event.button == 1 and self.release_button is None:
+                self._update_selection(float(event.x), float(event.y))
+                self.activate_selected()
+                return True
+
             return False
 
         def on_button_release(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
             if self.release_button is not None and event.button == self.release_button:
-                self.close_menu()
+                self._update_selection(float(event.x), float(event.y))
+                self.activate_selected()
                 return True
             return False
 
@@ -328,33 +456,44 @@ def run_overlay(
             if not self.is_visible_menu:
                 return True
 
-            alloc = widget.get_allocation()
-            w, h = float(alloc.width), float(alloc.height)
-            cx, cy = w / 2.0, h / 2.0
-
-            cr.set_source_rgba(0.0, 0.0, 0.0, 0.25)
+            bg = self.theme.get("bg", [0.06, 0.06, 0.08, 0.25])
+            cr.set_source_rgba(*bg)
             cr.paint()
 
-            profile_cfg = self.config.get("profiles", {}).get(self.active_profile, {})
-            items: list[dict[str, Any]] = profile_cfg.get("items", [])
+            if self.cx is None or self.cy is None:
+                return True
+
+            items = self.current_items
             if not items:
                 return True
 
-            inner_r, outer_r = 56.0, 175.0
+            cx, cy = self.cx, self.cy
+            inner_r = float(self.theme.get("inner_radius", 52.0))
+            outer_r = float(self.theme.get("outer_radius", 168.0))
+            slice_rgba = self.theme.get("slice", [0.11, 0.13, 0.18, 0.92])
+            hover_rgba = self.theme.get("hover", [0.24, 0.54, 0.95, 0.95])
+            border_rgba = self.theme.get("border", [0.35, 0.65, 0.95, 0.55])
+            text_rgba = self.theme.get("text", [0.90, 0.94, 0.98, 0.96])
+
             step = (2.0 * math.pi) / len(items)
+            gap = 0.025 if len(items) > 1 else 0.0
 
             for idx, item in enumerate(items):
-                a0 = idx * step - math.pi / 2.0
-                a1 = a0 + step
+                a0 = idx * step + self.ANGLE_OFFSET + gap
+                a1 = (idx + 1) * step + self.ANGLE_OFFSET - gap
                 mid = (a0 + a1) / 2.0
 
                 cr.new_path()
                 cr.arc(cx, cy, outer_r, a0, a1)
                 cr.arc_negative(cx, cy, inner_r, a1, a0)
                 cr.close_path()
-                cr.set_source_rgba(0.11, 0.13, 0.18, 0.92)
+
+                if idx == self.selected:
+                    cr.set_source_rgba(*hover_rgba)
+                else:
+                    cr.set_source_rgba(*slice_rgba)
                 cr.fill_preserve()
-                cr.set_source_rgba(0.35, 0.65, 0.95, 0.55)
+                cr.set_source_rgba(*border_rgba)
                 cr.set_line_width(1.5)
                 cr.stroke()
 
@@ -370,22 +509,42 @@ def run_overlay(
                 else:
                     glyph = str(item.get("glyph") or "")
                     if glyph:
-                        cr.set_source_rgba(0.95, 0.97, 1.0, 1.0)
+                        cr.set_source_rgba(*text_rgba)
                         cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
                         cr.set_font_size(22.0)
                         ext = cr.text_extents(glyph)
                         cr.move_to(ix - ext.width / 2.0, iy - 4.0)
                         cr.show_text(glyph)
-                    label_y = iy + 20.0
+                        label_y = iy + 20.0
+                    else:
+                        label_y = iy + 4.0
 
                 label = str(item.get("label") or "")
                 if label:
-                    cr.set_source_rgba(0.85, 0.90, 0.96, 0.95)
+                    cr.set_source_rgba(*text_rgba)
                     cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
                     cr.set_font_size(12.0)
                     ext = cr.text_extents(label)
                     cr.move_to(ix - ext.width / 2.0, label_y)
                     cr.show_text(label)
+
+            # Subtle center indicator (shows submenu back hint when nested)
+            cr.new_path()
+            cr.arc(cx, cy, max(12.0, inner_r * 0.45), 0.0, 2.0 * math.pi)
+            cr.set_source_rgba(*slice_rgba)
+            cr.fill_preserve()
+            cr.set_source_rgba(*border_rgba)
+            cr.set_line_width(1.2)
+            cr.stroke()
+
+            if len(self.stack) > 1:
+                cr.set_source_rgba(*text_rgba)
+                cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                cr.set_font_size(14.0)
+                back_txt = "↩"
+                ext = cr.text_extents(back_txt)
+                cr.move_to(cx - ext.width / 2.0, cy + ext.height / 2.0 - 1.0)
+                cr.show_text(back_txt)
 
             return True
 

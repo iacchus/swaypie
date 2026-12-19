@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "swaypie"
-version = "0.1.0"
+version = "0.2.0"
 description = "Radial launcher (Krita/Concepts style) for Sway/Wayland using GtkLayerShell + Cairo with Click CLI and UNIX socket."
 requires-python = ">=3.11"
 dependencies = [
