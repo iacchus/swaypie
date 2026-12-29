@@ -343,6 +343,77 @@ def run_overlay(
                     pass
             self._probe_windows.clear()
 
+        @staticmethod
+        def _match_monitor_for_rect(display: Gdk.Display, rx: int, ry: int) -> Gdk.Monitor | None:
+            for idx in range(display.get_n_monitors()):
+                mon = display.get_monitor(idx)
+                if mon is not None:
+                    g = mon.get_geometry()
+                    if int(g.x) == rx and int(g.y) == ry:
+                        return mon
+            return None
+
+        @staticmethod
+        def _match_monitor_for_point(display: Gdk.Display, gx: float, gy: float) -> Gdk.Monitor | None:
+            for idx in range(display.get_n_monitors()):
+                mon = display.get_monitor(idx)
+                if mon is not None:
+                    g = mon.get_geometry()
+                    if g.x <= gx < (g.x + g.width) and g.y <= gy < (g.y + g.height):
+                        return mon
+            return None
+
+        def _detect_pointer_via_sway(self) -> tuple[Gdk.Monitor | None, float | None, float | None]:
+            display = Gdk.Display.get_default()
+            if display is None or display.get_n_monitors() <= 0:
+                return None, None, None
+            try:
+                seats_raw = subprocess.check_output(["swaymsg", "-t", "get_seats", "-r"], timeout=0.15)
+                seats = json.loads(seats_raw)
+            except Exception:
+                return None, None, None
+
+            gx: float | None = None
+            gy: float | None = None
+            if isinstance(seats, list):
+                for seat in seats:
+                    if not isinstance(seat, dict):
+                        continue
+                    cursor = seat.get("cursor")
+                    if isinstance(cursor, dict) and "x" in cursor and "y" in cursor:
+                        try:
+                            gx = float(cursor["x"])
+                            gy = float(cursor["y"])
+                            break
+                        except (TypeError, ValueError):
+                            continue
+            if gx is None or gy is None:
+                return None, None, None
+
+            try:
+                outputs_raw = subprocess.check_output(["swaymsg", "-t", "get_outputs", "-r"], timeout=0.15)
+                outputs = json.loads(outputs_raw)
+                if isinstance(outputs, list):
+                    for out in outputs:
+                        if not isinstance(out, dict) or not out.get("active", True):
+                            continue
+                        rect = out.get("rect") or {}
+                        rx = int(rect.get("x", 0))
+                        ry = int(rect.get("y", 0))
+                        rw = int(rect.get("width", 0))
+                        rh = int(rect.get("height", 0))
+                        if rw > 0 and rh > 0 and rx <= gx < (rx + rw) and ry <= gy < (ry + rh):
+                            mon = self._match_monitor_for_rect(display, rx, ry) or self._match_monitor_for_point(display, gx, gy)
+                            return mon, gx - rx, gy - ry
+            except Exception:
+                pass
+
+            mon = self._match_monitor_for_point(display, gx, gy)
+            if mon is not None:
+                g = mon.get_geometry()
+                return mon, gx - float(g.x), gy - float(g.y)
+            return None, None, None
+
         def _detect_focused_monitor(self) -> Gdk.Monitor | None:
             display = Gdk.Display.get_default()
             if display is None or display.get_n_monitors() <= 0:
@@ -354,12 +425,9 @@ def run_overlay(
                     if out.get("focused"):
                         rect = out.get("rect") or {}
                         rx, ry = int(rect.get("x", 0)), int(rect.get("y", 0))
-                        for idx in range(display.get_n_monitors()):
-                            mon = display.get_monitor(idx)
-                            if mon is not None:
-                                g = mon.get_geometry()
-                                if int(g.x) == rx and int(g.y) == ry:
-                                    return mon
+                        mon = self._match_monitor_for_rect(display, rx, ry)
+                        if mon is not None:
+                            return mon
             except Exception:
                 pass
             return display.get_primary_monitor() or display.get_monitor(0)
@@ -399,9 +467,10 @@ def run_overlay(
                     pass
             self.show_all()
             self.present()
-            self._try_capture_pointer()
+            if self.cx is None:
+                self._try_capture_pointer()
+                self._center_fallback_id = GLib.timeout_add(250, self._fallback_center_if_needed, seq)
             self.drawing_area.queue_draw()
-            self._center_fallback_id = GLib.timeout_add(90, self._fallback_center_if_needed, seq)
 
         def _fallback_center_if_needed(self, seq: int) -> bool:
             self._center_fallback_id = None
@@ -473,7 +542,7 @@ def run_overlay(
                 pwin.add(area)
                 self._probe_windows.append(pwin)
                 pwin.show_all()
-            self._probe_timeout_id = GLib.timeout_add(80, self._on_probe_timeout, seq)
+            self._probe_timeout_id = GLib.timeout_add(200, self._on_probe_timeout, seq)
 
         def open_profile(self, prof: str, rel_btn: int | None = None) -> dict[str, Any]:
             now = GLib.get_monotonic_time()
@@ -497,6 +566,13 @@ def run_overlay(
             self.cy = None
             self.selected = -1
             self.is_visible_menu = True
+
+            sway_mon, sway_cx, sway_cy = self._detect_pointer_via_sway()
+            if sway_cx is not None and sway_cy is not None:
+                self.cx = sway_cx
+                self.cy = sway_cy
+                self._show_on_monitor(sway_mon or self._detect_focused_monitor(), seq)
+                return {"ok": True, "profile": prof}
 
             display = Gdk.Display.get_default()
             if GtkLayerShell is not None and display is not None and display.get_n_monitors() > 1:

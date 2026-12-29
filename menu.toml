@@ -1,21 +1,26 @@
 [theme]
 bg = [0.06, 0.06, 0.08, 0.25]
-slice = [0.14, 0.15, 0.19, 0.90]
+slice = [0.14, 0.15, 0.19, 0.9]
 hover = [0.24, 0.54, 0.95, 0.95]
-border = [1.0, 1.0, 1.0, 0.35]
-text = [0.95, 0.96, 0.98, 1.0]
+border = [1, 1, 1, 0.35]
+text = [0.95, 0.96, 0.98, 1]
 inner_radius = 42
 outer_radius = 126
 deadzone = 26
+
+[preferences]
+close_on_click_outside = true
+debounce_ms = 120
 
 [profiles.default]
 items = [
   { label = "Term", exec = ["foot"] },
   { label = "Krita", exec = ["krita"] },
-  { label = "Browser", exec = ["firefox"] },
+  { label = "Browser", exec = ["firefox"], icon_theme = "firefox-nightly" },
   { label = "Sway", submenu = "sway_tools" },
   { label = "Files", exec = ["thunar"] },
   { label = "Notes", exec = ["foot", "-e", "nvim"] },
+  { label = "Alacritty", exec = ["alacritty"], icon_theme = "alacritty" },
 ]
 
 [profiles.sway_tools]
