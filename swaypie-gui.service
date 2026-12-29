@@ -1,0 +1,13 @@
+[Unit]
+Description=Swaypie Radial Menu Config GUI (System Tray)
+After=graphical-session.target swaypie.service
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/.venv/bin/swaypie gui --minimized
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

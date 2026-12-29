@@ -12,6 +12,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import click
+
 from .cli import (
     DEFAULT_CONFIG,
     _download_icon,
@@ -250,7 +252,12 @@ def _default_menu_data() -> dict[str, Any]:
     }
 
 
-def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -> None:
+def launch_gui(
+    config_path: Path | None = None,
+    sock_path: Path | None = None,
+    *,
+    minimized: bool = False,
+) -> None:
     import cairo
     import gi
 
@@ -258,6 +265,8 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
     gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+    from .tray_icon import SwaypieTrayIcon
 
     cfg_path = (config_path or DEFAULT_CONFIG).expanduser()
     socket_path = sock_path or default_socket_path()
@@ -666,9 +675,9 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
                     out[key] = val
             return out
 
-    class SwaypieConfigWindow(Gtk.Window):
-        def __init__(self, initial_cfg_path: Path, sock_path: Path) -> None:
-            super().__init__(title="Swaypie Config")
+    class SwaypieConfigWindow(Gtk.ApplicationWindow):
+        def __init__(self, app: Gtk.Application, initial_cfg_path: Path, sock_path: Path) -> None:
+            super().__init__(application=app, title="Swaypie Config")
             self.config_path = initial_cfg_path
             self.sock_path = sock_path
             self.data: dict[str, Any] = {}
@@ -738,8 +747,8 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
             root.pack_start(status_box, False, False, 0)
 
             _disable_scroll(self)
-            self.connect("delete-event", lambda *_: Gtk.main_quit() or False)
-            self.show_all()
+            header.show_all()
+            root.show_all()
 
         def _build_profiles_tab(self) -> Gtk.Widget:
             paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
@@ -1435,13 +1444,87 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
 
             threading.Thread(target=_worker, daemon=True).start()
 
-    win = SwaypieConfigWindow(cfg_path, socket_path)
-    win.present()
-    Gtk.main()
+    class SwaypieGuiApp(Gtk.Application):
+        def __init__(
+            self,
+            cfg: Path,
+            sock: Path,
+            *,
+            start_minimized: bool = False,
+        ) -> None:
+            super().__init__(application_id="org.iacchus.swaypie.gui")
+            self.config_path = cfg
+            self.sock_path = sock
+            self._start_minimized = bool(start_minimized)
+            self._win: SwaypieConfigWindow | None = None
+            self._tray: SwaypieTrayIcon | None = None
+            self._holding = False
+            self._force_quit = False
+
+        def do_startup(self) -> None:
+            Gtk.Application.do_startup(self)
+            self._tray = SwaypieTrayIcon(
+                on_toggle=self._toggle_window,
+                on_quit=self._quit_from_tray,
+            )
+            if self._tray.active and not self._holding:
+                self.hold()
+                self._holding = True
+
+        def _on_window_delete_event(self, win: Gtk.Widget, _event: Any) -> bool:
+            if not self._force_quit and self._tray is not None and self._tray.active:
+                win.hide()
+                return True
+            return False
+
+        def _toggle_window(self) -> None:
+            if self._win is None:
+                self._start_minimized = False
+                self.activate()
+                return
+            if self._win.is_visible():
+                self._win.hide()
+            else:
+                self._win.show()
+                self._win.present()
+
+        def _quit_from_tray(self) -> None:
+            self._force_quit = True
+            if self._tray is not None:
+                self._tray.cleanup()
+            if self._holding:
+                self.release()
+                self._holding = False
+            self.quit()
+
+        def do_activate(self) -> None:
+            if self._win is None:
+                self._win = SwaypieConfigWindow(self, self.config_path, self.sock_path)
+                self._win.connect("delete-event", self._on_window_delete_event)
+            if self._start_minimized:
+                self._start_minimized = False
+                self._win.hide()
+                return
+            self._win.show()
+            self._win.present()
+
+    app = SwaypieGuiApp(cfg_path, socket_path, start_minimized=minimized)
+    app.run([sys.argv[0]])
 
 
-def main() -> None:
-    launch_gui()
+@click.command()
+@click.option("--config", "config_path", type=click.Path(path_type=Path), default=DEFAULT_CONFIG, show_default=True)
+@click.option("--socket", "socket_path", type=click.Path(path_type=Path), default=None, help="Path to the UNIX socket.")
+@click.option(
+    "-m",
+    "--minimized",
+    is_flag=True,
+    default=False,
+    help="Start minimized in the system tray without showing the window.",
+)
+def main(config_path: Path, socket_path: Path | None, minimized: bool) -> None:
+    """Launch the Swaypie GTK3 configuration GUI."""
+    launch_gui(config_path=config_path, sock_path=socket_path, minimized=minimized)
 
 
 if __name__ == "__main__":

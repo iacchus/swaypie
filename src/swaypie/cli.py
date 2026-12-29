@@ -1099,14 +1099,22 @@ def icons_sync(ctx: click.Context, force: bool) -> None:
 
 
 @cli.command("gui")
+@click.option(
+    "-m",
+    "--minimized",
+    is_flag=True,
+    default=False,
+    help="Start minimized in the system tray without showing the window.",
+)
 @click.pass_context
-def gui_cmd(ctx: click.Context) -> None:
+def gui_cmd(ctx: click.Context, minimized: bool) -> None:
     """Open the GTK3 configuration GUI for menu.toml."""
     from .gui import launch_gui
 
     launch_gui(
         config_path=ctx.obj["config_path"],
         sock_path=ctx.obj["socket_path"],
+        minimized=minimized,
     )
 
 
