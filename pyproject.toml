@@ -13,6 +13,7 @@ dependencies = [
 
 [project.scripts]
 swaypie = "swaypie.cli:cli"
+swaypie-gui = "swaypie.gui:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

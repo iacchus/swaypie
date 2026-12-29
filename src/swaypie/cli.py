@@ -1000,5 +1000,17 @@ def icons_sync(ctx: click.Context, force: bool) -> None:
     click.echo(f"Done: {ok}/{len(urls)} icons in {cache_dir}")
 
 
+@cli.command("gui")
+@click.pass_context
+def gui_cmd(ctx: click.Context) -> None:
+    """Open the GTK3 configuration GUI for menu.toml."""
+    from .gui import launch_gui
+
+    launch_gui(
+        config_path=ctx.obj["config_path"],
+        sock_path=ctx.obj["socket_path"],
+    )
+
+
 if __name__ == "__main__":
     cli()
