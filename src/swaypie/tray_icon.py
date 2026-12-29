@@ -8,12 +8,14 @@ while right-click opens the com.canonical.dbusmenu context menu.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Callable
 
 import gi
 
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gio, GLib  # noqa: E402
+from gi.repository import GdkPixbuf, Gio, GLib  # noqa: E402
 
 _SNI_XML = """
 <node>
@@ -39,6 +41,8 @@ _SNI_XML = """
     <property name="Title" type="s" access="read"/>
     <property name="Status" type="s" access="read"/>
     <property name="IconName" type="s" access="read"/>
+    <property name="IconThemePath" type="s" access="read"/>
+    <property name="IconPixmap" type="a(iiay)" access="read"/>
     <property name="ItemIsMenu" type="b" access="read"/>
     <property name="Menu" type="o" access="read"/>
     <signal name="NewTitle"/>
@@ -100,6 +104,44 @@ _DBUSMENU_XML = """
 _MENU_OBJECT_PATH = "/MenuBar"
 
 
+def _pixbuf_to_sni_argb(pixbuf: GdkPixbuf.Pixbuf) -> tuple[int, int, bytes]:
+    w = pixbuf.get_width()
+    h = pixbuf.get_height()
+    stride = pixbuf.get_rowstride()
+    ch = pixbuf.get_n_channels()
+    pixels = pixbuf.get_pixels()
+    out = bytearray(w * h * 4)
+    dst = 0
+    for y in range(h):
+        row_off = y * stride
+        for x in range(w):
+            src = row_off + x * ch
+            r = pixels[src]
+            g = pixels[src + 1]
+            b = pixels[src + 2]
+            a = pixels[src + 3] if ch >= 4 else 255
+            out[dst] = a
+            out[dst + 1] = r
+            out[dst + 2] = g
+            out[dst + 3] = b
+            dst += 4
+    return (w, h, bytes(out))
+
+
+def _load_tray_icon_pixmaps(svg_path: Path) -> list[tuple[int, int, bytes]]:
+    if not svg_path.exists():
+        return []
+    pixmaps: list[tuple[int, int, bytes]] = []
+    for sz in (24, 48):
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(svg_path), sz, sz, True)
+            if pb is not None:
+                pixmaps.append(_pixbuf_to_sni_argb(pb))
+        except Exception:
+            pass
+    return pixmaps
+
+
 class SwaypieTrayIcon:
     """Tray icon controller using Gio.DBus StatusNotifierItem + DBusMenu."""
 
@@ -108,12 +150,14 @@ class SwaypieTrayIcon:
         *,
         on_toggle: Callable[[], None],
         on_quit: Callable[[], None],
-        icon_name: str = "preferences-system",
+        icon_name: str = "swaypie-gui",
         title: str = "Swaypie Config",
     ) -> None:
         self._on_toggle = on_toggle
         self._on_quit = on_quit
-        self._icon_name = icon_name
+        self._icon_dir = Path(__file__).resolve().parent
+        self._icon_pixmaps = _load_tray_icon_pixmaps(self._icon_dir / "swaypie-gui.svg")
+        self._icon_name = icon_name if self._icon_pixmaps else "open-menu-symbolic"
         self._title = title
         self._bus_name = f"org.kde.StatusNotifierItem-{os.getpid()}-1"
         self._bus_id: int = 0
@@ -209,6 +253,8 @@ class SwaypieTrayIcon:
             "Title": GLib.Variant("s", self._title),
             "Status": GLib.Variant("s", "Active"),
             "IconName": GLib.Variant("s", self._icon_name),
+            "IconThemePath": GLib.Variant("s", str(self._icon_dir)),
+            "IconPixmap": GLib.Variant("a(iiay)", self._icon_pixmaps),
             "ItemIsMenu": GLib.Variant("b", False),
             "Menu": GLib.Variant("o", _MENU_OBJECT_PATH),
         }

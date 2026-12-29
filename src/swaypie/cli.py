@@ -249,6 +249,8 @@ def run_overlay(
             self.stack: list[tuple[str, list[dict[str, Any]]]] = []
             self.cx: float | None = None
             self.cy: float | None = None
+            self._last_pointer_x: float | None = None
+            self._last_pointer_y: float | None = None
             self.selected: int = -1
             self._last_open_monotonic_us = 0
             self.debounce_us = 120_000
@@ -559,11 +561,17 @@ def run_overlay(
             self._open_seq += 1
             seq = self._open_seq
             self._last_open_monotonic_us = now
+            if rel_btn is None:
+                pref_btn = self.preferences.get("release_button", 0)
+                if isinstance(pref_btn, int) and pref_btn > 0:
+                    rel_btn = pref_btn
             self.active_profile = prof
             self.release_button = rel_btn
             self.stack = [(prof, list(profiles[prof].get("items", [])))]
             self.cx = None
             self.cy = None
+            self._last_pointer_x = None
+            self._last_pointer_y = None
             self.selected = -1
             self.is_visible_menu = True
 
@@ -588,6 +596,8 @@ def run_overlay(
             self.is_visible_menu = False
             self.cx = None
             self.cy = None
+            self._last_pointer_x = None
+            self._last_pointer_y = None
             self.selected = -1
             self.stack.clear()
             self.hide()
@@ -596,6 +606,8 @@ def run_overlay(
             return {"ok": True}
 
         def _update_selection(self, x: float, y: float) -> None:
+            self._last_pointer_x = x
+            self._last_pointer_y = y
             if self.cx is None or self.cy is None:
                 self.cx, self.cy = x, y
             dx = x - self.cx
@@ -611,6 +623,34 @@ def run_overlay(
             if new_sel != self.selected:
                 self.selected = new_sel
             self.drawing_area.queue_draw()
+
+        def _current_pointer_pos(self) -> tuple[float | None, float | None]:
+            gdk_win = self.drawing_area.get_window() or self.get_window()
+            if gdk_win is not None:
+                display = gdk_win.get_display()
+                seat = display.get_default_seat() if display else None
+                pointer = seat.get_pointer() if seat else None
+                if pointer is not None:
+                    try:
+                        _win, px, py, _mask = gdk_win.get_device_position(pointer)
+                        alloc = self.drawing_area.get_allocation()
+                        if (px != 0 or py != 0) and 0 <= px <= alloc.width and 0 <= py <= alloc.height:
+                            return float(px), float(py)
+                    except Exception:
+                        pass
+            return self._last_pointer_x, self._last_pointer_y
+
+        def activate_from_external(self) -> dict[str, Any]:
+            if not self.is_visible_menu:
+                return {"ok": True, "visible": False}
+            px, py = self._current_pointer_pos()
+            if px is not None and py is not None:
+                if self.preferences.get("close_on_click_outside", False) and not self._is_click_inside_slice(px, py):
+                    self.close_menu()
+                    return {"ok": True, "closed_outside": True}
+                self._update_selection(px, py)
+            self.activate_selected()
+            return {"ok": True, "activated": True}
 
         def activate_selected(self) -> None:
             items = self.current_items
@@ -778,11 +818,14 @@ def run_overlay(
                 ix = cx + math.cos(mid) * mid_r
                 iy = cy + math.sin(mid) * mid_r
 
-                pixbuf = self.icons.load_pixbuf(item, size=34)
+                icon_size = max(8, min(128, int(round(float(self.theme.get("icon_size", 24))))))
+                pixbuf = self.icons.load_pixbuf(item, size=icon_size)
                 if pixbuf is not None:
-                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - 17.0, iy - 24.0)
+                    pw = pixbuf.get_width()
+                    ph = pixbuf.get_height()
+                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, iy - ph * 0.75)
                     cr.paint()
-                    label_y = iy + 22.0
+                    label_y = iy + ph * 0.25 + 11.0
                 else:
                     glyph = str(item.get("glyph") or "")
                     if glyph:
@@ -913,6 +956,8 @@ def run_overlay(
                 )
             if cmd == "close":
                 return self.window.close_menu()
+            if cmd == "activate":
+                return self.window.activate_from_external()
             if cmd == "reload":
                 try:
                     cfg = tomllib.loads(self.config_path.read_text(encoding="utf-8"))
@@ -1034,6 +1079,15 @@ def close_cmd(ctx: click.Context) -> None:
     resp = _send_socket(ctx.obj["socket_path"], {"cmd": "close"})
     if not resp or not resp.get("ok"):
         raise click.ClickException(f"Failed to close menu at {ctx.obj['socket_path']}")
+
+
+@cli.command("activate")
+@click.pass_context
+def activate_cmd(ctx: click.Context) -> None:
+    """Activate the currently highlighted slice on the resident server (or close if none)."""
+    resp = _send_socket(ctx.obj["socket_path"], {"cmd": "activate"})
+    if not resp or not resp.get("ok"):
+        raise click.ClickException(f"Failed to activate menu at {ctx.obj['socket_path']}")
 
 
 @cli.command("reload")

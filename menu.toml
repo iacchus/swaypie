@@ -1,12 +1,13 @@
 [theme]
 bg = [0.06, 0.06, 0.08, 0.25]
-slice = [0.14, 0.15, 0.19, 0.9]
+slice = [0.052, 0.052, 0.06, 0.77]
 hover = [0.24, 0.54, 0.95, 0.95]
-border = [1, 1, 1, 0.35]
+border = [0.898, 0.647, 0.039, 1]
 text = [0.95, 0.96, 0.98, 1]
 inner_radius = 42
 outer_radius = 126
 deadzone = 26
+icon_size = 24
 
 [preferences]
 close_on_click_outside = true

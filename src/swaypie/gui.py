@@ -32,11 +32,13 @@ DEFAULT_THEME: dict[str, Any] = {
     "inner_radius": 52,
     "outer_radius": 168,
     "deadzone": 26,
+    "icon_size": 24,
 }
 
 DEFAULT_PREFERENCES: dict[str, Any] = {
     "close_on_click_outside": False,
     "debounce_ms": 120,
+    "release_button": 0,
 }
 
 _APP_CSS = b"""
@@ -182,6 +184,7 @@ def dump_menu_toml(data: dict[str, Any]) -> str:
             "inner_radius",
             "outer_radius",
             "deadzone",
+            "icon_size",
         ]
         seen: set[str] = set()
         for k in ordered_keys:
@@ -458,12 +461,15 @@ def launch_gui(
                 ix = cx + math.cos(mid) * mid_r
                 iy = cy + math.sin(mid) * mid_r
 
-                icon_sz = max(16, int(round(32 * scale)))
+                raw_icon_size = float(self._theme.get("icon_size", DEFAULT_THEME["icon_size"]))
+                icon_sz = max(8, int(round(raw_icon_size * scale)))
                 pixbuf = self._load_preview_pixbuf(item, size=icon_sz)
                 if pixbuf is not None:
-                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - icon_sz / 2.0, iy - icon_sz * 0.72)
+                    pw = pixbuf.get_width()
+                    ph = pixbuf.get_height()
+                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, iy - ph * 0.75)
                     cr.paint()
-                    label_y = iy + 20.0 * scale
+                    label_y = iy + ph * 0.25 + 11.0 * scale
                 else:
                     glyph = str(item.get("glyph") or "")
                     if glyph:
@@ -686,6 +692,16 @@ def launch_gui(
             self._dirty = False
 
             self.set_default_size(1020, 650)
+            self.set_wmclass("swaypie-gui", "swaypie-gui")
+            icon_svg = Path(__file__).resolve().parent / "swaypie-gui.svg"
+            if icon_svg.exists():
+                try:
+                    icon_pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(icon_svg), 64, 64, True)
+                    if icon_pb is not None:
+                        self.set_icon(icon_pb)
+                        Gtk.Window.set_default_icon(icon_pb)
+                except Exception:
+                    pass
             _apply_css()
             self._build_ui()
             self.reload_config()
@@ -910,7 +926,8 @@ def launch_gui(
             self.spin_inner = Gtk.SpinButton.new_with_range(10, 300, 2)
             self.spin_outer = Gtk.SpinButton.new_with_range(40, 600, 4)
             self.spin_deadzone = Gtk.SpinButton.new_with_range(0, 200, 2)
-            for spin in (self.spin_inner, self.spin_outer, self.spin_deadzone):
+            self.spin_icon_size = Gtk.SpinButton.new_with_range(12, 96, 2)
+            for spin in (self.spin_inner, self.spin_outer, self.spin_deadzone, self.spin_icon_size):
                 spin.connect("value-changed", self._on_theme_changed)
 
             g_grid.attach(Gtk.Label(label="Inner radius (px):", xalign=0.0), 0, 0, 1, 1)
@@ -919,6 +936,8 @@ def launch_gui(
             g_grid.attach(self.spin_outer, 1, 1, 1, 1)
             g_grid.attach(Gtk.Label(label="Center deadzone (px):", xalign=0.0), 0, 2, 1, 1)
             g_grid.attach(self.spin_deadzone, 1, 2, 1, 1)
+            g_grid.attach(Gtk.Label(label="Icon size (px):", xalign=0.0), 0, 3, 1, 1)
+            g_grid.attach(self.spin_icon_size, 1, 3, 1, 1)
 
             btn_reset_theme = Gtk.Button(label="Reset Theme Defaults")
             btn_reset_theme.connect("clicked", self._on_reset_theme)
@@ -980,6 +999,31 @@ def launch_gui(
             self.spin_debounce_ms.connect("value-changed", self._on_preferences_changed)
             deb_row.pack_start(self.spin_debounce_ms, False, False, 0)
             int_card.pack_start(deb_row, False, False, 0)
+
+            rel_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            rel_row.pack_start(Gtk.Label(label="Hold-to-activate release button:", xalign=0.0), False, False, 0)
+            self.combo_release_btn = Gtk.ComboBoxText()
+            for btn_id, btn_lbl in (
+                ("0", "Disabled (click slice to activate)"),
+                ("1", "1 — Left mouse button"),
+                ("2", "2 — Middle mouse button"),
+                ("3", "3 — Right mouse button"),
+                ("8", "8 — Side / Back mouse button"),
+                ("9", "9 — Extra / Forward mouse button"),
+            ):
+                self.combo_release_btn.append(btn_id, btn_lbl)
+            self.combo_release_btn.connect("changed", self._on_preferences_changed)
+            rel_row.pack_start(self.combo_release_btn, False, False, 0)
+            int_card.pack_start(rel_row, False, False, 0)
+
+            rel_hint = Gtk.Label(xalign=0.0)
+            rel_hint.set_line_wrap(True)
+            rel_hint.set_markup(
+                "<small>When set, holding that mouse button while opening the menu and releasing it over a slice "
+                "executes that item. For pen buttons or ExpressKeys in KamvasDaemon, use "
+                "<code>action:radial_menu_hold:default</code>.</small>"
+            )
+            int_card.pack_start(rel_hint, False, False, 0)
 
             body.pack_start(int_card, False, False, 0)
 
@@ -1059,6 +1103,7 @@ def launch_gui(
                 self.spin_inner.set_value(float(theme.get("inner_radius", DEFAULT_THEME["inner_radius"])))
                 self.spin_outer.set_value(float(theme.get("outer_radius", DEFAULT_THEME["outer_radius"])))
                 self.spin_deadzone.set_value(float(theme.get("deadzone", DEFAULT_THEME["deadzone"])))
+                self.spin_icon_size.set_value(float(theme.get("icon_size", DEFAULT_THEME["icon_size"])))
                 self.icon_cache_entry.set_text(str(self.data.get("icon_cache", "assets/icons")))
             finally:
                 self._populating_theme = False
@@ -1073,6 +1118,9 @@ def launch_gui(
                 self.spin_debounce_ms.set_value(
                     float(prefs.get("debounce_ms", DEFAULT_PREFERENCES["debounce_ms"]))
                 )
+                rel_val = str(int(prefs.get("release_button", DEFAULT_PREFERENCES["release_button"]) or 0))
+                if not self.combo_release_btn.set_active_id(rel_val):
+                    self.combo_release_btn.set_active_id("0")
             finally:
                 self._populating_theme = False
 
@@ -1082,6 +1130,8 @@ def launch_gui(
             prefs = self.data.setdefault("preferences", {})
             prefs["close_on_click_outside"] = bool(self.chk_close_outside.get_active())
             prefs["debounce_ms"] = int(round(self.spin_debounce_ms.get_value()))
+            rel_id = self.combo_release_btn.get_active_id() or "0"
+            prefs["release_button"] = int(rel_id)
             self._dirty = True
 
         def _on_theme_changed(self, *_args: Any) -> None:
@@ -1093,6 +1143,7 @@ def launch_gui(
             theme["inner_radius"] = int(round(self.spin_inner.get_value()))
             theme["outer_radius"] = int(round(self.spin_outer.get_value()))
             theme["deadzone"] = int(round(self.spin_deadzone.get_value()))
+            theme["icon_size"] = int(round(self.spin_icon_size.get_value()))
             self._dirty = True
             self._refresh_previews()
 
@@ -1452,7 +1503,7 @@ def launch_gui(
             *,
             start_minimized: bool = False,
         ) -> None:
-            super().__init__(application_id="org.iacchus.swaypie.gui")
+            super().__init__(application_id="swaypie.gui")
             self.config_path = cfg
             self.sock_path = sock
             self._start_minimized = bool(start_minimized)
@@ -1508,6 +1559,8 @@ def launch_gui(
             self._win.show()
             self._win.present()
 
+    GLib.set_prgname("swaypie-gui")
+    GLib.set_application_name("Swaypie Config")
     app = SwaypieGuiApp(cfg_path, socket_path, start_minimized=minimized)
     app.run([sys.argv[0]])
 

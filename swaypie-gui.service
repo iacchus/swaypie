@@ -5,7 +5,7 @@ After=graphical-session.target swaypie.service
 [Service]
 Type=simple
 Environment=PYTHONUNBUFFERED=1
-ExecStart=%h/.venv/bin/swaypie gui --minimized
+ExecStart=%h/.venv/bin/swaypie-gui --minimized
 Restart=on-failure
 RestartSec=2
 

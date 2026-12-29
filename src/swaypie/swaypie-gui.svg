@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <path d="M 34.61 3.12 A 29.00 29.00 0 0 1 55.71 15.30 L 42.22 24.80 A 12.50 12.50 0 0 0 33.12 19.55 Z" fill="#1e2636" stroke="#5889cc" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M 58.32 19.82 A 29.00 29.00 0 0 1 58.32 44.18 L 43.34 37.25 A 12.50 12.50 0 0 0 43.34 26.75 Z" fill="#3d8af7" stroke="#8ec0ff" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M 55.71 48.70 A 29.00 29.00 0 0 1 34.61 60.88 L 33.12 44.45 A 12.50 12.50 0 0 0 42.22 39.20 Z" fill="#1e2636" stroke="#5889cc" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M 29.39 60.88 A 29.00 29.00 0 0 1 8.29 48.70 L 21.78 39.20 A 12.50 12.50 0 0 0 30.88 44.45 Z" fill="#1e2636" stroke="#5889cc" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M 5.68 44.18 A 29.00 29.00 0 0 1 5.68 19.82 L 20.66 26.75 A 12.50 12.50 0 0 0 20.66 37.25 Z" fill="#1e2636" stroke="#5889cc" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M 8.29 15.30 A 29.00 29.00 0 0 1 29.39 3.12 L 30.88 19.55 A 12.50 12.50 0 0 0 21.78 24.80 Z" fill="#1e2636" stroke="#5889cc" stroke-width="1.6" stroke-linejoin="round"/>
+  <circle cx="32" cy="32" r="7.2" fill="#1e2636" stroke="#5889cc" stroke-width="1.6"/>
+  <circle cx="32" cy="32" r="2.6" fill="#e6f0ff"/>
+</svg>
