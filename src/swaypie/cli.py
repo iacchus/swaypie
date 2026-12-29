@@ -306,6 +306,11 @@ def run_overlay(
             return t if isinstance(t, dict) else {}
 
         @property
+        def preferences(self) -> dict[str, Any]:
+            p = self.config.get("preferences", {})
+            return p if isinstance(p, dict) else {}
+
+        @property
         def current_items(self) -> list[dict[str, Any]]:
             if not self.stack:
                 return []
@@ -472,7 +477,8 @@ def run_overlay(
 
         def open_profile(self, prof: str, rel_btn: int | None = None) -> dict[str, Any]:
             now = GLib.get_monotonic_time()
-            if self.is_visible_menu and (now - self._last_open_monotonic_us) < self.debounce_us:
+            debounce_us = int(float(self.preferences.get("debounce_ms", 120)) * 1000)
+            if self.is_visible_menu and (now - self._last_open_monotonic_us) < debounce_us:
                 return {"ok": True, "debounced": True}
 
             profiles = self.config.get("profiles", {})
@@ -604,6 +610,14 @@ def run_overlay(
                 return True
             return False
 
+        def _is_click_inside_slice(self, x: float, y: float) -> bool:
+            if self.cx is None or self.cy is None:
+                return False
+            dist = math.hypot(x - self.cx, y - self.cy)
+            inner_r = float(self.theme.get("inner_radius", 52.0))
+            outer_r = float(self.theme.get("outer_radius", 168.0))
+            return inner_r <= dist <= outer_r
+
         def on_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
             if self.cx is None:
                 self._update_selection(float(event.x), float(event.y))
@@ -618,7 +632,11 @@ def run_overlay(
                 return True
 
             if event.button == 1 and self.release_button is None:
-                self._update_selection(float(event.x), float(event.y))
+                ex, ey = float(event.x), float(event.y)
+                if self.preferences.get("close_on_click_outside", False) and not self._is_click_inside_slice(ex, ey):
+                    self.close_menu()
+                    return True
+                self._update_selection(ex, ey)
                 self.activate_selected()
                 return True
 
@@ -626,7 +644,11 @@ def run_overlay(
 
         def on_button_release(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
             if self.release_button is not None and event.button == self.release_button:
-                self._update_selection(float(event.x), float(event.y))
+                ex, ey = float(event.x), float(event.y)
+                if self.preferences.get("close_on_click_outside", False) and not self._is_click_inside_slice(ex, ey):
+                    self.close_menu()
+                    return True
+                self._update_selection(ex, ey)
                 self.activate_selected()
                 return True
             return False

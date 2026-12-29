@@ -32,6 +32,11 @@ DEFAULT_THEME: dict[str, Any] = {
     "deadzone": 26,
 }
 
+DEFAULT_PREFERENCES: dict[str, Any] = {
+    "close_on_click_outside": False,
+    "debounce_ms": 120,
+}
+
 _APP_CSS = b"""
 .swaypie-card {
     background-color: alpha(@theme_fg_color, 0.03);
@@ -154,9 +159,9 @@ def dump_menu_toml(data: dict[str, Any]) -> str:
         lines.append(f"icon_cache = {_toml_str(icon_cache.strip())}")
         lines.append("")
 
-    # Preserve any extra top-level scalar/dict keys other than icon_cache, theme, profiles
+    # Preserve any extra top-level scalar/dict keys other than icon_cache, theme, preferences, profiles
     for k, v in data.items():
-        if k in ("icon_cache", "theme", "profiles"):
+        if k in ("icon_cache", "theme", "preferences", "profiles"):
             continue
         if not isinstance(v, dict):
             lines.append(f"{_toml_key(str(k))} = {_toml_value(v)}")
@@ -186,8 +191,22 @@ def dump_menu_toml(data: dict[str, Any]) -> str:
                 lines.append(f"{_toml_key(str(k))} = {_toml_value(v)}")
         lines.append("")
 
+    prefs = data.get("preferences")
+    if isinstance(prefs, dict) and prefs:
+        lines.append("[preferences]")
+        pref_order = ["close_on_click_outside", "debounce_ms"]
+        seen_prefs: set[str] = set()
+        for k in pref_order:
+            if k in prefs:
+                lines.append(f"{k} = {_toml_value(prefs[k])}")
+                seen_prefs.add(k)
+        for k, v in prefs.items():
+            if k not in seen_prefs:
+                lines.append(f"{_toml_key(str(k))} = {_toml_value(v)}")
+        lines.append("")
+
     for k, v in data.items():
-        if k in ("icon_cache", "theme", "profiles"):
+        if k in ("icon_cache", "theme", "preferences", "profiles"):
             continue
         if isinstance(v, dict):
             lines.append(f"[{_toml_key(str(k))}]")
@@ -220,6 +239,7 @@ def _default_menu_data() -> dict[str, Any]:
     return {
         "icon_cache": "assets/icons",
         "theme": copy.deepcopy(DEFAULT_THEME),
+        "preferences": copy.deepcopy(DEFAULT_PREFERENCES),
         "profiles": {
             "default": {
                 "items": [
@@ -476,7 +496,7 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
             item: dict[str, Any] | None = None,
         ) -> None:
             super().__init__(title=title, transient_for=parent, flags=0)
-            self.set_default_size(520, 360)
+            self.set_default_size(560, 420)
             self.add_button("Cancel", Gtk.ResponseType.CANCEL)
             self.add_button("Save", Gtk.ResponseType.OK)
 
@@ -527,13 +547,22 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
 
             self.glyph_entry = Gtk.Entry(text=str(data.get("glyph", "")))
             self.glyph_entry.set_placeholder_text("e.g. 󰏘  or  🎨")
+            self.glyph_entry.set_tooltip_text(
+                "Unicode, Emoji, or Nerd Font character shown when no image icon is loaded."
+            )
 
             self.icon_theme_entry = Gtk.Entry(text=str(data.get("icon_theme", "")))
             self.icon_theme_entry.set_placeholder_text("e.g. krita, utilities-terminal, firefox")
+            self.icon_theme_entry.set_tooltip_text(
+                "Freedesktop / GTK icon theme name (resolved from your system icon theme)."
+            )
 
             icon_file_val = str(data.get("icon_file") or data.get("svg") or "")
             self.icon_file_entry = Gtk.Entry(text=icon_file_val)
             self.icon_file_entry.set_placeholder_text("/path/to/icon.svg or .png")
+            self.icon_file_entry.set_tooltip_text(
+                "Path to a local .svg, .png, .jpg, or .webp icon file (highest priority)."
+            )
             icon_file_btn = Gtk.Button(label="Browse...")
             icon_file_btn.connect("clicked", self._on_browse_icon_file)
             icon_file_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
@@ -542,6 +571,9 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
 
             self.icon_url_entry = Gtk.Entry(text=str(data.get("icon_url", "")))
             self.icon_url_entry.set_placeholder_text("https://... (sync via 'Sync Icons')")
+            self.icon_url_entry.set_tooltip_text(
+                "Remote image URL cached locally via Preferences -> Sync Remote Icons Now."
+            )
 
             rows: list[tuple[str, Gtk.Widget]] = [
                 ("Label:", self.label_entry),
@@ -556,6 +588,20 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
             for idx, (lbl, widget) in enumerate(rows):
                 grid.attach(Gtk.Label(label=lbl, xalign=0.0), 0, idx, 1, 1)
                 grid.attach(widget, 1, idx, 1, 1)
+
+            hint_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            hint_box.get_style_context().add_class("swaypie-card")
+            hint_lbl = Gtk.Label(xalign=0.0)
+            hint_lbl.set_line_wrap(True)
+            hint_lbl.set_markup(
+                "<small><b>Icon &amp; Glyph priority:</b> "
+                "<b>1)</b> <i>Icon file / SVG</i> (local .svg, .png, .jpg, .webp) → "
+                "<b>2)</b> <i>Icon URL</i> (downloaded to local cache) → "
+                "<b>3)</b> <i>Icon theme</i> (GTK theme name, e.g. <code>krita</code>, <code>firefox</code>) → "
+                "<b>4)</b> <i>Glyph</i> (fallback Nerd Font / Emoji / Unicode text, e.g. <code>󰏘</code>, <code>🎨</code>).</small>"
+            )
+            hint_box.pack_start(hint_lbl, False, False, 0)
+            box.pack_start(hint_box, False, False, 0)
 
             _disable_scroll(self)
             self.show_all()
@@ -681,7 +727,8 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
             root.pack_start(notebook, True, True, 0)
 
             notebook.append_page(self._build_profiles_tab(), Gtk.Label(label="Profiles & Items"))
-            notebook.append_page(self._build_theme_tab(), Gtk.Label(label="Theme & Icons"))
+            notebook.append_page(self._build_theme_tab(), Gtk.Label(label="Theme"))
+            notebook.append_page(self._build_preferences_tab(), Gtk.Label(label="Preferences"))
 
             # Bottom status bar
             status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -870,28 +917,7 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
 
             left_col.pack_start(g_card, False, False, 0)
 
-            # Icon cache card
-            ic_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            ic_card.get_style_context().add_class("swaypie-card")
-            ic_hdr = Gtk.Label(label="ICON CACHE & SYNC", xalign=0.0)
-            ic_hdr.get_style_context().add_class("swaypie-section-title")
-            ic_card.pack_start(ic_hdr, False, False, 0)
 
-            ic_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            self.icon_cache_entry = Gtk.Entry()
-            self.icon_cache_entry.set_placeholder_text("assets/icons")
-            self.icon_cache_entry.connect("changed", self._on_icon_cache_changed)
-            btn_ic_browse = Gtk.Button(label="Browse...")
-            btn_ic_browse.connect("clicked", self._on_browse_icon_cache)
-            ic_row.pack_start(self.icon_cache_entry, True, True, 0)
-            ic_row.pack_start(btn_ic_browse, False, False, 0)
-            ic_card.pack_start(ic_row, False, False, 0)
-
-            self.btn_sync_icons = Gtk.Button(label="Sync Remote Icons Now (icon_url)")
-            self.btn_sync_icons.connect("clicked", self._on_sync_icons)
-            ic_card.pack_start(self.btn_sync_icons, False, False, 0)
-
-            left_col.pack_start(ic_card, False, False, 0)
 
             # Right preview in Theme tab
             prev_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -906,6 +932,72 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
             hbox.pack_start(prev_box, True, True, 0)
 
             return hbox
+
+        def _build_preferences_tab(self) -> Gtk.Widget:
+            scroll = Gtk.ScrolledWindow()
+            scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+            body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            body.set_margin_top(12)
+            body.set_margin_bottom(12)
+            body.set_margin_start(12)
+            body.set_margin_end(12)
+            scroll.add(body)
+
+            # Interaction & Click Behavior card
+            int_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            int_card.get_style_context().add_class("swaypie-card")
+            int_hdr = Gtk.Label(label="INTERACTION & CLICK BEHAVIOR", xalign=0.0)
+            int_hdr.get_style_context().add_class("swaypie-section-title")
+            int_card.pack_start(int_hdr, False, False, 0)
+
+            self.chk_close_outside = Gtk.CheckButton(
+                label="Close menu when clicking outside the slice button (even if a slice is highlighted)"
+            )
+            self.chk_close_outside.connect("toggled", self._on_preferences_changed)
+            int_card.pack_start(self.chk_close_outside, False, False, 0)
+
+            close_hint = Gtk.Label(xalign=0.0)
+            close_hint.set_line_wrap(True)
+            close_hint.set_markup(
+                "<small>When enabled, clicking inside the center hole or beyond outer_radius closes the menu "
+                "without launching the highlighted item.</small>"
+            )
+            int_card.pack_start(close_hint, False, False, 0)
+
+            deb_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            deb_row.pack_start(Gtk.Label(label="Re-open debounce (ms):", xalign=0.0), False, False, 0)
+            self.spin_debounce_ms = Gtk.SpinButton.new_with_range(0, 1000, 10)
+            self.spin_debounce_ms.connect("value-changed", self._on_preferences_changed)
+            deb_row.pack_start(self.spin_debounce_ms, False, False, 0)
+            int_card.pack_start(deb_row, False, False, 0)
+
+            body.pack_start(int_card, False, False, 0)
+
+            # Icon cache card
+            ic_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            ic_card.get_style_context().add_class("swaypie-card")
+            ic_hdr = Gtk.Label(label="ICON CACHE & SYNC", xalign=0.0)
+            ic_hdr.get_style_context().add_class("swaypie-section-title")
+            ic_card.pack_start(ic_hdr, False, False, 0)
+
+            ic_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            ic_row.pack_start(Gtk.Label(label="Icon cache directory:", xalign=0.0), False, False, 0)
+            self.icon_cache_entry = Gtk.Entry()
+            self.icon_cache_entry.set_placeholder_text("assets/icons")
+            self.icon_cache_entry.connect("changed", self._on_icon_cache_changed)
+            btn_ic_browse = Gtk.Button(label="Browse...")
+            btn_ic_browse.connect("clicked", self._on_browse_icon_cache)
+            ic_row.pack_start(self.icon_cache_entry, True, True, 0)
+            ic_row.pack_start(btn_ic_browse, False, False, 0)
+            ic_card.pack_start(ic_row, False, False, 0)
+
+            self.btn_sync_icons = Gtk.Button(label="Sync Remote Icons Now (icon_url)")
+            self.btn_sync_icons.connect("clicked", self._on_sync_icons)
+            ic_card.pack_start(self.btn_sync_icons, False, False, 0)
+
+            body.pack_start(ic_card, False, False, 0)
+            return scroll
 
         def _set_status(self, msg: str) -> None:
             self.status_label.set_text(msg)
@@ -936,11 +1028,14 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
 
             if not isinstance(self.data.get("theme"), dict):
                 self.data["theme"] = copy.deepcopy(DEFAULT_THEME)
+            if not isinstance(self.data.get("preferences"), dict):
+                self.data["preferences"] = copy.deepcopy(DEFAULT_PREFERENCES)
             if not isinstance(self.data.get("profiles"), dict):
                 self.data["profiles"] = {}
 
             self._dirty = False
             self._populate_theme_controls()
+            self._populate_preferences_controls()
             self._refresh_profiles_list()
             self._refresh_server_badge()
             if self.config_path.exists():
@@ -958,6 +1053,27 @@ def launch_gui(config_path: Path | None = None, sock_path: Path | None = None) -
                 self.icon_cache_entry.set_text(str(self.data.get("icon_cache", "assets/icons")))
             finally:
                 self._populating_theme = False
+
+        def _populate_preferences_controls(self) -> None:
+            self._populating_theme = True
+            try:
+                prefs = self.data.get("preferences", {})
+                self.chk_close_outside.set_active(
+                    bool(prefs.get("close_on_click_outside", DEFAULT_PREFERENCES["close_on_click_outside"]))
+                )
+                self.spin_debounce_ms.set_value(
+                    float(prefs.get("debounce_ms", DEFAULT_PREFERENCES["debounce_ms"]))
+                )
+            finally:
+                self._populating_theme = False
+
+        def _on_preferences_changed(self, *_args: Any) -> None:
+            if self._populating_theme:
+                return
+            prefs = self.data.setdefault("preferences", {})
+            prefs["close_on_click_outside"] = bool(self.chk_close_outside.get_active())
+            prefs["debounce_ms"] = int(round(self.spin_debounce_ms.get_value()))
+            self._dirty = True
 
         def _on_theme_changed(self, *_args: Any) -> None:
             if self._populating_theme:
