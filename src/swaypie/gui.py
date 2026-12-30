@@ -20,6 +20,7 @@ from .cli import (
     _send_socket,
     compute_selected_slice,
     default_socket_path,
+    draw_rounded_slice_path,
     resolve_icon_cache_dir,
 )
 
@@ -32,6 +33,7 @@ DEFAULT_THEME: dict[str, Any] = {
     "inner_radius": 52,
     "outer_radius": 168,
     "deadzone": 26,
+    "border_radius": 3,
     "icon_size": 24,
 }
 
@@ -184,6 +186,7 @@ def dump_menu_toml(data: dict[str, Any]) -> str:
             "inner_radius",
             "outer_radius",
             "deadzone",
+            "border_radius",
             "icon_size",
         ]
         seen: set[str] = set()
@@ -438,6 +441,8 @@ def launch_gui(
             border_rgba = self._theme.get("border", DEFAULT_THEME["border"])
             text_rgba = self._theme.get("text", DEFAULT_THEME["text"])
 
+            raw_br = float(self._theme.get("border_radius", DEFAULT_THEME["border_radius"]))
+            border_radius = raw_br * scale
             step = (2.0 * math.pi) / len(self._items)
             gap = 0.025 if len(self._items) > 1 else 0.0
 
@@ -446,10 +451,7 @@ def launch_gui(
                 a1 = (idx + 1) * step + self.ANGLE_OFFSET - gap
                 mid = (a0 + a1) / 2.0
 
-                cr.new_path()
-                cr.arc(cx, cy, outer_r, a0, a1)
-                cr.arc_negative(cx, cy, inner_r, a1, a0)
-                cr.close_path()
+                draw_rounded_slice_path(cr, cx, cy, inner_r, outer_r, a0, a1, border_radius)
 
                 cr.set_source_rgba(*(hover_rgba if idx == self._selected else slice_rgba))
                 cr.fill_preserve()
@@ -926,8 +928,15 @@ def launch_gui(
             self.spin_inner = Gtk.SpinButton.new_with_range(10, 300, 2)
             self.spin_outer = Gtk.SpinButton.new_with_range(40, 600, 4)
             self.spin_deadzone = Gtk.SpinButton.new_with_range(0, 200, 2)
+            self.spin_border_radius = Gtk.SpinButton.new_with_range(0, 24, 1)
             self.spin_icon_size = Gtk.SpinButton.new_with_range(12, 96, 2)
-            for spin in (self.spin_inner, self.spin_outer, self.spin_deadzone, self.spin_icon_size):
+            for spin in (
+                self.spin_inner,
+                self.spin_outer,
+                self.spin_deadzone,
+                self.spin_border_radius,
+                self.spin_icon_size,
+            ):
                 spin.connect("value-changed", self._on_theme_changed)
 
             g_grid.attach(Gtk.Label(label="Inner radius (px):", xalign=0.0), 0, 0, 1, 1)
@@ -936,8 +945,10 @@ def launch_gui(
             g_grid.attach(self.spin_outer, 1, 1, 1, 1)
             g_grid.attach(Gtk.Label(label="Center deadzone (px):", xalign=0.0), 0, 2, 1, 1)
             g_grid.attach(self.spin_deadzone, 1, 2, 1, 1)
-            g_grid.attach(Gtk.Label(label="Icon size (px):", xalign=0.0), 0, 3, 1, 1)
-            g_grid.attach(self.spin_icon_size, 1, 3, 1, 1)
+            g_grid.attach(Gtk.Label(label="Border radius (px):", xalign=0.0), 0, 3, 1, 1)
+            g_grid.attach(self.spin_border_radius, 1, 3, 1, 1)
+            g_grid.attach(Gtk.Label(label="Icon size (px):", xalign=0.0), 0, 4, 1, 1)
+            g_grid.attach(self.spin_icon_size, 1, 4, 1, 1)
 
             btn_reset_theme = Gtk.Button(label="Reset Theme Defaults")
             btn_reset_theme.connect("clicked", self._on_reset_theme)
@@ -1103,6 +1114,7 @@ def launch_gui(
                 self.spin_inner.set_value(float(theme.get("inner_radius", DEFAULT_THEME["inner_radius"])))
                 self.spin_outer.set_value(float(theme.get("outer_radius", DEFAULT_THEME["outer_radius"])))
                 self.spin_deadzone.set_value(float(theme.get("deadzone", DEFAULT_THEME["deadzone"])))
+                self.spin_border_radius.set_value(float(theme.get("border_radius", DEFAULT_THEME["border_radius"])))
                 self.spin_icon_size.set_value(float(theme.get("icon_size", DEFAULT_THEME["icon_size"])))
                 self.icon_cache_entry.set_text(str(self.data.get("icon_cache", "assets/icons")))
             finally:
@@ -1143,6 +1155,7 @@ def launch_gui(
             theme["inner_radius"] = int(round(self.spin_inner.get_value()))
             theme["outer_radius"] = int(round(self.spin_outer.get_value()))
             theme["deadzone"] = int(round(self.spin_deadzone.get_value()))
+            theme["border_radius"] = int(round(self.spin_border_radius.get_value()))
             theme["icon_size"] = int(round(self.spin_icon_size.get_value()))
             self._dirty = True
             self._refresh_previews()

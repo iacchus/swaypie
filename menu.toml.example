@@ -12,6 +12,8 @@ text = [0.90, 0.94, 0.98, 0.96]
 inner_radius = 52
 outer_radius = 168
 deadzone = 26
+border_radius = 3
+icon_size = 24
 
 [profiles.default]
 items = [

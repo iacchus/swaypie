@@ -55,6 +55,62 @@ def resolve_icon_cache_dir(
     return config_path.resolve().parent / DEFAULT_ICON_SUBDIR
 
 
+def draw_rounded_slice_path(
+    cr: Any,
+    cx: float,
+    cy: float,
+    inner_r: float,
+    outer_r: float,
+    a0: float,
+    a1: float,
+    border_radius: float = 3.0,
+) -> None:
+    """Trace an annular sector path on `cr` with optional rounded corners."""
+    da = a1 - a0
+    r = float(border_radius)
+    if r <= 0.0 or outer_r <= inner_r or da <= 0.0 or da >= 2.0 * math.pi - 1e-4:
+        cr.new_path()
+        cr.arc(cx, cy, outer_r, a0, a1)
+        cr.arc_negative(cx, cy, inner_r, a1, a0)
+        cr.close_path()
+        return
+
+    r = min(r, (outer_r - inner_r) * 0.49)
+    half_da = da * 0.5
+    if half_da < math.pi * 0.5:
+        s = math.sin(half_da)
+        r = min(r, inner_r * s / max(1e-6, 1.0 - s), outer_r * s / (1.0 + s))
+    if r <= 0.2:
+        cr.new_path()
+        cr.arc(cx, cy, outer_r, a0, a1)
+        cr.arc_negative(cx, cy, inner_r, a1, a0)
+        cr.close_path()
+        return
+
+    r_in = inner_r + r
+    r_out = outer_r - r
+    d_in = math.asin(min(1.0, r / r_in))
+    d_out = math.asin(min(1.0, r / r_out))
+
+    c1x = cx + r_out * math.cos(a0 + d_out)
+    c1y = cy + r_out * math.sin(a0 + d_out)
+    c2x = cx + r_out * math.cos(a1 - d_out)
+    c2y = cy + r_out * math.sin(a1 - d_out)
+    c3x = cx + r_in * math.cos(a1 - d_in)
+    c3y = cy + r_in * math.sin(a1 - d_in)
+    c4x = cx + r_in * math.cos(a0 + d_in)
+    c4y = cy + r_in * math.sin(a0 + d_in)
+
+    cr.new_path()
+    cr.arc(c1x, c1y, r, a0 - math.pi * 0.5, a0 + d_out)
+    cr.arc(cx, cy, outer_r, a0 + d_out, a1 - d_out)
+    cr.arc(c2x, c2y, r, a1 - d_out, a1 + math.pi * 0.5)
+    cr.arc(c3x, c3y, r, a1 + math.pi * 0.5, a1 - d_in + math.pi)
+    cr.arc_negative(cx, cy, inner_r, a1 - d_in, a0 + d_in)
+    cr.arc(c4x, c4y, r, a0 + d_in - math.pi, a0 - math.pi * 0.5)
+    cr.close_path()
+
+
 def compute_selected_slice(
     dx: float,
     dy: float,
@@ -470,15 +526,12 @@ def run_overlay(
             self.show_all()
             self.present()
             if self.cx is None:
-                self._try_capture_pointer()
                 self._center_fallback_id = GLib.timeout_add(250, self._fallback_center_if_needed, seq)
             self.drawing_area.queue_draw()
 
         def _fallback_center_if_needed(self, seq: int) -> bool:
             self._center_fallback_id = None
             if seq != self._open_seq or not self.is_visible_menu or self.cx is not None:
-                return False
-            if self._try_capture_pointer():
                 return False
             alloc = self.drawing_area.get_allocation()
             if alloc.width > 1 and alloc.height > 1:
@@ -680,13 +733,9 @@ def run_overlay(
             return True
 
         def on_configure(self, *_args: Any) -> bool:
-            if self.is_visible_menu and self.cx is None:
-                self._try_capture_pointer()
             return False
 
         def on_map(self, *_args: Any) -> bool:
-            if self.is_visible_menu and self.cx is None:
-                GLib.idle_add(self._try_capture_pointer)
             return False
 
         def on_enter(self, widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
@@ -792,6 +841,7 @@ def run_overlay(
             border_rgba = self.theme.get("border", [0.35, 0.65, 0.95, 0.55])
             text_rgba = self.theme.get("text", [0.90, 0.94, 0.98, 0.96])
 
+            border_radius = float(self.theme.get("border_radius", 3.0))
             step = (2.0 * math.pi) / len(items)
             gap = 0.025 if len(items) > 1 else 0.0
 
@@ -800,10 +850,7 @@ def run_overlay(
                 a1 = (idx + 1) * step + self.ANGLE_OFFSET - gap
                 mid = (a0 + a1) / 2.0
 
-                cr.new_path()
-                cr.arc(cx, cy, outer_r, a0, a1)
-                cr.arc_negative(cx, cy, inner_r, a1, a0)
-                cr.close_path()
+                draw_rounded_slice_path(cr, cx, cy, inner_r, outer_r, a0, a1, border_radius)
 
                 if idx == self.selected:
                     cr.set_source_rgba(*hover_rgba)
