@@ -466,33 +466,69 @@ def launch_gui(
                 raw_icon_size = float(self._theme.get("icon_size", DEFAULT_THEME["icon_size"]))
                 icon_sz = max(8, int(round(raw_icon_size * scale)))
                 pixbuf = self._load_preview_pixbuf(item, size=icon_sz)
-                if pixbuf is not None:
-                    pw = pixbuf.get_width()
-                    ph = pixbuf.get_height()
-                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, iy - ph * 0.75)
-                    cr.paint()
-                    label_y = iy + ph * 0.25 + 11.0 * scale
-                else:
-                    glyph = str(item.get("glyph") or "")
-                    if glyph:
-                        cr.set_source_rgba(*text_rgba)
-                        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-                        cr.set_font_size(max(12.0, 20.0 * scale))
-                        ext = cr.text_extents(glyph)
-                        cr.move_to(ix - ext.width / 2.0, iy - 3.0 * scale)
-                        cr.show_text(glyph)
-                        label_y = iy + 18.0 * scale
-                    else:
-                        label_y = iy + 4.0 * scale
+                glyph = "" if pixbuf is not None else str(item.get("glyph") or "")
 
-                label = str(item.get("label") or "")
-                if label:
+                raw_label = str(item.get("label") or "")
+                lines = [ln for ln in raw_label.replace("\\n", "\n").split("\n") if ln.strip()] if raw_label else []
+
+                icon_h = 0.0
+                g_ext = None
+                glyph_font_sz = max(12.0, 20.0 * scale)
+                label_font_sz = max(9.0, 12.0 * scale)
+                if pixbuf is not None:
+                    pw = float(pixbuf.get_width())
+                    ph = float(pixbuf.get_height())
+                    icon_h = ph
+                elif glyph:
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                    cr.set_font_size(glyph_font_sz)
+                    g_ext = cr.text_extents(glyph)
+                    icon_h = float(g_ext.height)
+
+                text_h = 0.0
+                line_exts: list[Any] = []
+                line_step = 0.0
+                first_top_to_base = 0.0
+                if lines:
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                    cr.set_font_size(label_font_sz)
+                    f_ascent, f_descent, _f_height, _mx, _my = cr.font_extents()
+                    line_step = max(f_ascent + f_descent, label_font_sz * 1.25)
+                    for ln in lines:
+                        line_exts.append(cr.text_extents(ln))
+                    first_top_to_base = -float(line_exts[0].y_bearing)
+                    last_base_to_bot = float(line_exts[-1].y_bearing + line_exts[-1].height)
+                    text_h = (len(lines) - 1) * line_step + first_top_to_base + last_base_to_bot
+
+                has_icon = (pixbuf is not None) or bool(glyph)
+                has_text = bool(lines)
+                item_gap = ((6.0 if pixbuf is not None else 5.0) * scale) if (has_icon and has_text) else 0.0
+                total_h = icon_h + item_gap + text_h
+                block_top_y = iy - total_h / 2.0
+
+                if pixbuf is not None:
+                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, block_top_y)
+                    cr.paint()
+                elif glyph and g_ext is not None:
+                    cr.set_source_rgba(*text_rgba)
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                    cr.set_font_size(glyph_font_sz)
+                    gx = ix - (g_ext.x_bearing + g_ext.width / 2.0)
+                    gy = block_top_y - g_ext.y_bearing
+                    cr.move_to(gx, gy)
+                    cr.show_text(glyph)
+
+                if lines:
                     cr.set_source_rgba(*text_rgba)
                     cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
-                    cr.set_font_size(max(9.0, 12.0 * scale))
-                    ext = cr.text_extents(label)
-                    cr.move_to(ix - ext.width / 2.0, label_y)
-                    cr.show_text(label)
+                    cr.set_font_size(label_font_sz)
+                    text_top_y = block_top_y + (icon_h + item_gap if has_icon else 0.0)
+                    base_y = text_top_y + first_top_to_base
+                    for l_idx, (ln, l_ext) in enumerate(zip(lines, line_exts)):
+                        lx = ix - (l_ext.x_bearing + l_ext.width / 2.0)
+                        ly = base_y + l_idx * line_step
+                        cr.move_to(lx, ly)
+                        cr.show_text(ln)
 
             # Center deadzone circle
             cr.new_path()
@@ -528,9 +564,9 @@ def launch_gui(
             grid = Gtk.Grid(column_spacing=10, row_spacing=8)
             box.pack_start(grid, True, True, 0)
 
-            self.label_entry = Gtk.Entry(text=str(data.get("label", "")))
+            self.label_entry = Gtk.Entry(text=str(data.get("label", "")).replace("\n", "\\n"))
             self.label_entry.set_hexpand(True)
-            self.label_entry.set_placeholder_text("e.g. Krita, Terminal, Tools")
+            self.label_entry.set_placeholder_text("e.g. Krita, Terminal, Line 1\\nLine 2")
 
             self.kind_combo = Gtk.ComboBoxText()
             self.kind_combo.append("exec", "Command (exec)")
@@ -658,7 +694,7 @@ def launch_gui(
 
         def build_item(self) -> dict[str, Any]:
             out: dict[str, Any] = {}
-            label = self.label_entry.get_text().strip()
+            label = self.label_entry.get_text().replace("\\n", "\n").strip()
             if label:
                 out["label"] = label
 

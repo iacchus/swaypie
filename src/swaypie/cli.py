@@ -867,33 +867,67 @@ def run_overlay(
 
                 icon_size = max(8, min(128, int(round(float(self.theme.get("icon_size", 24))))))
                 pixbuf = self.icons.load_pixbuf(item, size=icon_size)
-                if pixbuf is not None:
-                    pw = pixbuf.get_width()
-                    ph = pixbuf.get_height()
-                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, iy - ph * 0.75)
-                    cr.paint()
-                    label_y = iy + ph * 0.25 + 11.0
-                else:
-                    glyph = str(item.get("glyph") or "")
-                    if glyph:
-                        cr.set_source_rgba(*text_rgba)
-                        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-                        cr.set_font_size(22.0)
-                        ext = cr.text_extents(glyph)
-                        cr.move_to(ix - ext.width / 2.0, iy - 4.0)
-                        cr.show_text(glyph)
-                        label_y = iy + 20.0
-                    else:
-                        label_y = iy + 4.0
+                glyph = "" if pixbuf is not None else str(item.get("glyph") or "")
 
-                label = str(item.get("label") or "")
-                if label:
+                raw_label = str(item.get("label") or "")
+                lines = [ln for ln in raw_label.replace("\\n", "\n").split("\n") if ln.strip()] if raw_label else []
+
+                icon_h = 0.0
+                g_ext = None
+                if pixbuf is not None:
+                    pw = float(pixbuf.get_width())
+                    ph = float(pixbuf.get_height())
+                    icon_h = ph
+                elif glyph:
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                    cr.set_font_size(22.0)
+                    g_ext = cr.text_extents(glyph)
+                    icon_h = float(g_ext.height)
+
+                text_h = 0.0
+                line_exts: list[Any] = []
+                line_step = 0.0
+                first_top_to_base = 0.0
+                if lines:
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+                    cr.set_font_size(12.0)
+                    f_ascent, f_descent, _f_height, _mx, _my = cr.font_extents()
+                    line_step = max(f_ascent + f_descent, 15.0)
+                    for ln in lines:
+                        line_exts.append(cr.text_extents(ln))
+                    first_top_to_base = -float(line_exts[0].y_bearing)
+                    last_base_to_bot = float(line_exts[-1].y_bearing + line_exts[-1].height)
+                    text_h = (len(lines) - 1) * line_step + first_top_to_base + last_base_to_bot
+
+                has_icon = (pixbuf is not None) or bool(glyph)
+                has_text = bool(lines)
+                item_gap = (6.0 if pixbuf is not None else 5.0) if (has_icon and has_text) else 0.0
+                total_h = icon_h + item_gap + text_h
+                block_top_y = iy - total_h / 2.0
+
+                if pixbuf is not None:
+                    Gdk.cairo_set_source_pixbuf(cr, pixbuf, ix - pw / 2.0, block_top_y)
+                    cr.paint()
+                elif glyph and g_ext is not None:
+                    cr.set_source_rgba(*text_rgba)
+                    cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+                    cr.set_font_size(22.0)
+                    gx = ix - (g_ext.x_bearing + g_ext.width / 2.0)
+                    gy = block_top_y - g_ext.y_bearing
+                    cr.move_to(gx, gy)
+                    cr.show_text(glyph)
+
+                if lines:
                     cr.set_source_rgba(*text_rgba)
                     cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
                     cr.set_font_size(12.0)
-                    ext = cr.text_extents(label)
-                    cr.move_to(ix - ext.width / 2.0, label_y)
-                    cr.show_text(label)
+                    text_top_y = block_top_y + (icon_h + item_gap if has_icon else 0.0)
+                    base_y = text_top_y + first_top_to_base
+                    for l_idx, (ln, l_ext) in enumerate(zip(lines, line_exts)):
+                        lx = ix - (l_ext.x_bearing + l_ext.width / 2.0)
+                        ly = base_y + l_idx * line_step
+                        cr.move_to(lx, ly)
+                        cr.show_text(ln)
 
             # Subtle center indicator (shows submenu back hint when nested)
             cr.new_path()
@@ -910,7 +944,7 @@ def run_overlay(
                 cr.set_font_size(14.0)
                 back_txt = "↩"
                 ext = cr.text_extents(back_txt)
-                cr.move_to(cx - ext.width / 2.0, cy + ext.height / 2.0 - 1.0)
+                cr.move_to(cx - (ext.x_bearing + ext.width / 2.0), cy - (ext.y_bearing + ext.height / 2.0))
                 cr.show_text(back_txt)
 
             return True
