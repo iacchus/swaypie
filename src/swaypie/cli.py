@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tomllib
@@ -357,6 +358,7 @@ def run_overlay(
             self.connect("map-event", self.on_map)
             self.connect("key-press-event", self.on_key_press)
             self.connect("delete-event", self.on_delete_event)
+            self.realize()
 
         @property
         def theme(self) -> dict[str, Any]:
@@ -384,6 +386,11 @@ def run_overlay(
                     self.stack = [(self.active_profile, items)]
                     self.selected = -1
                 self.drawing_area.queue_draw()
+
+        @staticmethod
+        def _dbg(msg: str) -> None:
+            if os.environ.get("SWAYPIE_DEBUG"):
+                print(f"[swaypie-dbg] {msg}", file=sys.stderr, flush=True)
 
         def _cancel_pending_timers(self) -> None:
             if self._probe_timeout_id is not None:
@@ -421,13 +428,76 @@ def run_overlay(
                         return mon
             return None
 
-        def _detect_pointer_via_sway(self) -> tuple[Gdk.Monitor | None, float | None, float | None]:
+        @staticmethod
+        def _discover_swaysock(hint: str | None = None) -> str | None:
+            for candidate in (hint, os.environ.get("SWAYSOCK")):
+                if candidate and Path(candidate).exists():
+                    return str(candidate)
+            runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+            try:
+                socks = sorted(
+                    Path(runtime_dir).glob("sway-ipc.*.sock"),
+                    key=lambda p: p.stat().st_mtime,
+                    reverse=True,
+                )
+                for sock in socks:
+                    if sock.exists():
+                        return str(sock)
+            except OSError:
+                pass
+            return None
+
+        _SWAY_IPC_TYPES: dict[str, int] = {
+            "get_outputs": 3,
+            "get_seats": 101,
+        }
+
+        def _swaymsg_json(self, msg_type: str, swaysock: str | None = None) -> Any:
+            sock = self._discover_swaysock(swaysock)
+            ipc_code = self._SWAY_IPC_TYPES.get(msg_type)
+            if sock and ipc_code is not None:
+                try:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(0.35)
+                        s.connect(sock)
+                        s.sendall(b"i3-ipc" + struct.pack("<II", 0, ipc_code))
+                        hdr = b""
+                        while len(hdr) < 14:
+                            chunk = s.recv(14 - len(hdr))
+                            if not chunk:
+                                break
+                            hdr += chunk
+                        if len(hdr) == 14 and hdr[:6] == b"i3-ipc":
+                            length, _rtype = struct.unpack("<II", hdr[6:14])
+                            body = bytearray()
+                            while len(body) < length:
+                                chunk = s.recv(min(65536, length - len(body)))
+                                if not chunk:
+                                    break
+                                body.extend(chunk)
+                            if len(body) == length:
+                                if not os.environ.get("SWAYSOCK"):
+                                    os.environ["SWAYSOCK"] = sock
+                                return json.loads(body.decode("utf-8"))
+                except Exception:
+                    pass
+            cmd = ["swaymsg"]
+            if sock:
+                cmd.extend(["--socket", sock])
+                if not os.environ.get("SWAYSOCK"):
+                    os.environ["SWAYSOCK"] = sock
+            cmd.extend(["-t", msg_type, "-r"])
+            raw = subprocess.check_output(cmd, timeout=0.5)
+            return json.loads(raw)
+
+        def _detect_pointer_via_sway(
+            self, swaysock: str | None = None
+        ) -> tuple[Gdk.Monitor | None, float | None, float | None]:
             display = Gdk.Display.get_default()
             if display is None or display.get_n_monitors() <= 0:
                 return None, None, None
             try:
-                seats_raw = subprocess.check_output(["swaymsg", "-t", "get_seats", "-r"], timeout=0.15)
-                seats = json.loads(seats_raw)
+                seats = self._swaymsg_json("get_seats", swaysock=swaysock)
             except Exception:
                 return None, None, None
 
@@ -449,8 +519,7 @@ def run_overlay(
                 return None, None, None
 
             try:
-                outputs_raw = subprocess.check_output(["swaymsg", "-t", "get_outputs", "-r"], timeout=0.15)
-                outputs = json.loads(outputs_raw)
+                outputs = self._swaymsg_json("get_outputs", swaysock=swaysock)
                 if isinstance(outputs, list):
                     for out in outputs:
                         if not isinstance(out, dict) or not out.get("active", True):
@@ -472,13 +541,12 @@ def run_overlay(
                 return mon, gx - float(g.x), gy - float(g.y)
             return None, None, None
 
-        def _detect_focused_monitor(self) -> Gdk.Monitor | None:
+        def _detect_focused_monitor(self, swaysock: str | None = None) -> Gdk.Monitor | None:
             display = Gdk.Display.get_default()
             if display is None or display.get_n_monitors() <= 0:
                 return None
             try:
-                raw = subprocess.check_output(["swaymsg", "-t", "get_outputs", "-r"], timeout=0.15)
-                outputs = json.loads(raw)
+                outputs = self._swaymsg_json("get_outputs", swaysock=swaysock)
                 for out in outputs:
                     if out.get("focused"):
                         rect = out.get("rect") or {}
@@ -518,6 +586,7 @@ def run_overlay(
         def _show_on_monitor(self, mon: Gdk.Monitor | None, seq: int) -> None:
             if seq != self._open_seq or not self.is_visible_menu:
                 return
+            self._dbg(f"_show_on_monitor seq={seq} cx={self.cx} cy={self.cy} mon={mon.get_model() if mon else None}")
             if GtkLayerShell is not None and mon is not None:
                 try:
                     GtkLayerShell.set_monitor(self, mon)
@@ -526,8 +595,18 @@ def run_overlay(
             self.show_all()
             self.present()
             if self.cx is None:
-                self._center_fallback_id = GLib.timeout_add(250, self._fallback_center_if_needed, seq)
+                self._center_fallback_id = GLib.timeout_add(500, self._fallback_center_if_needed, seq)
             self.drawing_area.queue_draw()
+
+        def _poll_capture_pointer(self, seq: int, attempt: int) -> bool:
+            if seq != self._open_seq or not self.is_visible_menu or self.cx is not None:
+                return False
+            if self._try_capture_pointer():
+                return False
+            if attempt >= 14:
+                return False
+            GLib.timeout_add(16, self._poll_capture_pointer, seq, attempt + 1)
+            return False
 
         def _fallback_center_if_needed(self, seq: int) -> bool:
             self._center_fallback_id = None
@@ -537,6 +616,7 @@ def run_overlay(
             if alloc.width > 1 and alloc.height > 1:
                 self.cx = alloc.width / 2.0
                 self.cy = alloc.height / 2.0
+                self._dbg(f"_fallback_center_if_needed seq={seq} -> ({self.cx}, {self.cy})")
                 self.drawing_area.queue_draw()
             return False
 
@@ -549,6 +629,7 @@ def run_overlay(
             ex, ey = float(event.x), float(event.y)
             if ex == 0.0 and ey == 0.0:
                 return False
+            self._dbg(f"_on_probe_event seq={seq} type={event.type.value_name if hasattr(event, 'type') else '?'} ex={ex} ey={ey} widget={type(widget).__name__}")
             self._cancel_pending_timers()
             self._destroy_probes()
             self.cx = ex
@@ -560,6 +641,7 @@ def run_overlay(
             self._probe_timeout_id = None
             if seq != self._open_seq or not self.is_visible_menu:
                 return False
+            self._dbg(f"_on_probe_timeout seq={seq} (no probe event received)")
             self._destroy_probes()
             self._show_on_monitor(self._detect_focused_monitor(), seq)
             return False
@@ -590,16 +672,31 @@ def run_overlay(
                     ):
                         GtkLayerShell.set_anchor(pwin, anchor, True)
                     GtkLayerShell.set_monitor(pwin, mon)
+                def _draw_transparent(_w: Gtk.Widget, cr: cairo.Context) -> bool:
+                    cr.set_operator(cairo.OPERATOR_SOURCE)
+                    cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+                    cr.paint()
+                    return False
+
+                pwin.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+                pwin.connect("enter-notify-event", self._on_probe_event, mon, seq)
+                pwin.connect("motion-notify-event", self._on_probe_event, mon, seq)
                 area = Gtk.DrawingArea()
                 area.add_events(Gdk.EventMask.ENTER_NOTIFY_MASK | Gdk.EventMask.POINTER_MOTION_MASK)
+                area.connect("draw", _draw_transparent)
                 area.connect("enter-notify-event", self._on_probe_event, mon, seq)
                 area.connect("motion-notify-event", self._on_probe_event, mon, seq)
                 pwin.add(area)
                 self._probe_windows.append(pwin)
                 pwin.show_all()
-            self._probe_timeout_id = GLib.timeout_add(200, self._on_probe_timeout, seq)
+            self._probe_timeout_id = GLib.timeout_add(180, self._on_probe_timeout, seq)
 
-        def open_profile(self, prof: str, rel_btn: int | None = None) -> dict[str, Any]:
+        def open_profile(
+            self,
+            prof: str,
+            rel_btn: int | None = None,
+            swaysock: str | None = None,
+        ) -> dict[str, Any]:
             now = GLib.get_monotonic_time()
             debounce_us = int(float(self.preferences.get("debounce_ms", 120)) * 1000)
             if self.is_visible_menu and (now - self._last_open_monotonic_us) < debounce_us:
@@ -618,6 +715,9 @@ def run_overlay(
                 pref_btn = self.preferences.get("release_button", 0)
                 if isinstance(pref_btn, int) and pref_btn > 0:
                     rel_btn = pref_btn
+            was_visible = self.is_visible_menu
+            visible_px, visible_py = self._current_pointer_pos() if was_visible else (None, None)
+
             self.active_profile = prof
             self.release_button = rel_btn
             self.stack = [(prof, list(profiles[prof].get("items", [])))]
@@ -628,18 +728,28 @@ def run_overlay(
             self.selected = -1
             self.is_visible_menu = True
 
-            sway_mon, sway_cx, sway_cy = self._detect_pointer_via_sway()
+            if was_visible and visible_px is not None and visible_py is not None:
+                self.cx = visible_px
+                self.cy = visible_py
+                self._dbg(f"open_profile prof={prof} seq={seq} reused visible pointer=({visible_px}, {visible_py})")
+                self._show_on_monitor(self._detect_focused_monitor(swaysock=swaysock), seq)
+                return {"ok": True, "profile": prof, "pos_source": "visible_pointer", "cx": visible_px, "cy": visible_py}
+
+            sway_mon, sway_cx, sway_cy = self._detect_pointer_via_sway(swaysock=swaysock)
+            self._dbg(f"open_profile prof={prof} seq={seq} sway_seats=({sway_cx}, {sway_cy})")
             if sway_cx is not None and sway_cy is not None:
                 self.cx = sway_cx
                 self.cy = sway_cy
-                self._show_on_monitor(sway_mon or self._detect_focused_monitor(), seq)
-                return {"ok": True, "profile": prof}
+                self._show_on_monitor(sway_mon or self._detect_focused_monitor(swaysock=swaysock), seq)
+                return {"ok": True, "profile": prof, "pos_source": "sway_seats", "cx": sway_cx, "cy": sway_cy}
 
             display = Gdk.Display.get_default()
-            if GtkLayerShell is not None and display is not None and display.get_n_monitors() > 1:
+            n_mon = display.get_n_monitors() if display is not None else 0
+            self._dbg(f"open_profile starting probe n_mon={n_mon} GtkLayerShell={GtkLayerShell is not None}")
+            if GtkLayerShell is not None and display is not None and n_mon > 1:
                 self._start_multimonitor_probe(display, seq)
             else:
-                self._show_on_monitor(self._detect_focused_monitor(), seq)
+                self._show_on_monitor(self._detect_focused_monitor(swaysock=swaysock), seq)
             return {"ok": True, "profile": prof}
 
         def close_menu(self) -> dict[str, Any]:
@@ -666,13 +776,16 @@ def run_overlay(
             dx = x - self.cx
             dy = y - self.cy
             deadzone = float(self.theme.get("deadzone", 26.0))
-            new_sel = compute_selected_slice(
-                dx,
-                dy,
-                len(self.current_items),
-                deadzone=deadzone,
-                angle_offset=self.ANGLE_OFFSET,
-            )
+            if self.preferences.get("close_on_click_outside", False) and not self._is_click_inside_slice(x, y):
+                new_sel = -1
+            else:
+                new_sel = compute_selected_slice(
+                    dx,
+                    dy,
+                    len(self.current_items),
+                    deadzone=deadzone,
+                    angle_offset=self.ANGLE_OFFSET,
+                )
             if new_sel != self.selected:
                 self.selected = new_sel
             self.drawing_area.queue_draw()
@@ -741,6 +854,7 @@ def run_overlay(
         def on_enter(self, widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
             if not self.is_visible_menu:
                 return False
+            self._dbg(f"on_enter cx={self.cx} ex={event.x} ey={event.y} mode={event.mode}")
             if self.cx is None:
                 alloc = widget.get_allocation()
                 if alloc.width <= 1 or alloc.height <= 1:
@@ -748,6 +862,7 @@ def run_overlay(
                 ex, ey = float(event.x), float(event.y)
                 if ex == 0.0 and ey == 0.0:
                     return False
+                self._cancel_pending_timers()
                 self.cx, self.cy = ex, ey
                 self.drawing_area.queue_draw()
             return False
@@ -755,6 +870,8 @@ def run_overlay(
         def on_motion(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
             if not self.is_visible_menu:
                 return False
+            if self.cx is None:
+                self._dbg(f"on_motion setting cx/cy=({event.x}, {event.y})")
             self._update_selection(float(event.x), float(event.y))
             return True
 
@@ -1034,6 +1151,7 @@ def run_overlay(
                 return self.window.open_profile(
                     prof=str(msg.get("profile", "default")),
                     rel_btn=msg.get("release_button"),
+                    swaysock=msg.get("swaysock"),
                 )
             if cmd == "close":
                 return self.window.close_menu()
@@ -1138,7 +1256,9 @@ def open_cmd(ctx: click.Context, profile: str, release_button: int | None, trans
     cfg_path: Path = ctx.obj["config_path"]
     sock_path: Path = ctx.obj["socket_path"]
     icon_cache: Path | None = ctx.obj["icon_cache"]
-    payload = {"cmd": "open", "profile": profile, "release_button": release_button}
+    payload: dict[str, Any] = {"cmd": "open", "profile": profile, "release_button": release_button}
+    if os.environ.get("SWAYSOCK"):
+        payload["swaysock"] = os.environ["SWAYSOCK"]
 
     mode = transport.lower()
     if mode in ("socket", "auto"):

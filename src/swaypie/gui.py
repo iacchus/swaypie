@@ -341,6 +341,7 @@ def launch_gui(
             self._items: list[dict[str, Any]] = []
             self._theme: dict[str, Any] = copy.deepcopy(DEFAULT_THEME)
             self._selected: int = -1
+            self._close_outside: bool = False
             self._icon_theme = Gtk.IconTheme.get_default()
             self._cache_dir: Path | None = None
 
@@ -357,10 +358,12 @@ def launch_gui(
             items: list[dict[str, Any]],
             theme: dict[str, Any],
             cache_dir: Path | None = None,
+            close_on_click_outside: bool = False,
         ) -> None:
             self._items = items
             self._theme = theme
             self._cache_dir = cache_dir
+            self._close_outside = close_on_click_outside
             self.queue_draw()
 
         def _on_motion(self, _widget: Gtk.Widget, event: Gdk.EventMotion) -> bool:
@@ -371,13 +374,21 @@ def launch_gui(
             avail = max(80.0, min(alloc.width, alloc.height) / 2.0 - 16.0)
             scale = min(1.0, avail / max(outer_r, 1.0))
             deadzone = float(self._theme.get("deadzone", 26.0)) * scale
-            new_sel = compute_selected_slice(
-                event.x - cx,
-                event.y - cy,
-                len(self._items),
-                deadzone=deadzone,
-                angle_offset=self.ANGLE_OFFSET,
-            )
+            inner_r = float(self._theme.get("inner_radius", 52.0)) * scale
+            scaled_outer = outer_r * scale
+            dx = event.x - cx
+            dy = event.y - cy
+            dist = math.hypot(dx, dy)
+            if self._close_outside and not (inner_r <= dist <= scaled_outer):
+                new_sel = -1
+            else:
+                new_sel = compute_selected_slice(
+                    dx,
+                    dy,
+                    len(self._items),
+                    deadzone=deadzone,
+                    angle_offset=self.ANGLE_OFFSET,
+                )
             if new_sel != self._selected:
                 self._selected = new_sel
                 self.queue_draw()
@@ -1324,8 +1335,9 @@ def launch_gui(
             items = self._current_items()
             theme = self.data.get("theme", DEFAULT_THEME)
             cache_dir = resolve_icon_cache_dir(self.config_path, self.data)
-            self.preview_main.set_state(items, theme, cache_dir)
-            self.preview_theme.set_state(items, theme, cache_dir)
+            close_out = bool(self.config.get("preferences", {}).get("close_on_click_outside", False))
+            self.preview_main.set_state(items, theme, cache_dir, close_on_click_outside=close_out)
+            self.preview_theme.set_state(items, theme, cache_dir, close_on_click_outside=close_out)
 
         def _prompt_profile_name(self, title: str, initial: str = "") -> str | None:
             dlg = Gtk.Dialog(title=title, transient_for=self, flags=0)
