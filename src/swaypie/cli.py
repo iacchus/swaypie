@@ -309,12 +309,16 @@ def run_overlay(
             self.cy: float | None = None
             self._last_pointer_x: float | None = None
             self._last_pointer_y: float | None = None
+            self._has_fresh_pointer = False
+            self._swaysock_hint: str | None = None
+            self._rebase_sent = False
             self.selected: int = -1
             self._last_open_monotonic_us = 0
             self.debounce_us = 120_000
             self._open_seq = 0
             self._probe_windows: list[Gtk.Window] = []
             self._probe_timeout_id: int | None = None
+            self._rebase_timer_id: int | None = None
             self._center_fallback_id: int | None = None
 
             self.set_app_paintable(True)
@@ -402,6 +406,9 @@ def run_overlay(
             if self._probe_timeout_id is not None:
                 GLib.source_remove(self._probe_timeout_id)
                 self._probe_timeout_id = None
+            if self._rebase_timer_id is not None:
+                GLib.source_remove(self._rebase_timer_id)
+                self._rebase_timer_id = None
             if self._center_fallback_id is not None:
                 GLib.source_remove(self._center_fallback_id)
                 self._center_fallback_id = None
@@ -564,31 +571,52 @@ def run_overlay(
                 pass
             return display.get_primary_monitor() or display.get_monitor(0)
 
-        def _try_capture_pointer(self) -> bool:
-            if not self.is_visible_menu or self.cx is not None:
-                return self.cx is not None
-            alloc = self.drawing_area.get_allocation()
-            if alloc.width <= 1 or alloc.height <= 1:
+        def _sway_run_command(self, command: str, swaysock: str | None = None) -> bool:
+            sock = self._discover_swaysock(swaysock or self._swaysock_hint)
+            if not sock:
                 return False
-            gdk_win = self.drawing_area.get_window() or self.get_window()
-            if gdk_win is None:
-                return False
-            display = gdk_win.get_display()
-            seat = display.get_default_seat() if display else None
-            pointer = seat.get_pointer() if seat else None
-            if pointer is None:
-                return False
+            payload = command.encode("utf-8")
             try:
-                _win, px, py, _mask = gdk_win.get_device_position(pointer)
-            except Exception:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(0.2)
+                    s.connect(sock)
+                    s.sendall(b"i3-ipc" + struct.pack("<II", len(payload), 0) + payload)
+                    hdr = b""
+                    while len(hdr) < 14:
+                        chunk = s.recv(14 - len(hdr))
+                        if not chunk:
+                            return False
+                        hdr += chunk
+                    if hdr[:6] != b"i3-ipc":
+                        return False
+                    length, _rtype = struct.unpack("<II", hdr[6:14])
+                    body = bytearray()
+                    while len(body) < length:
+                        chunk = s.recv(min(65536, length - len(body)))
+                        if not chunk:
+                            break
+                        body.extend(chunk)
+                    if len(body) == length and not os.environ.get("SWAYSOCK"):
+                        os.environ["SWAYSOCK"] = sock
+                    return len(body) == length
+            except Exception as exc:
+                self._dbg(f"_sway_run_command({command!r}) failed: {exc}")
                 return False
-            if (px != 0 or py != 0) and 0 <= px <= alloc.width and 0 <= py <= alloc.height:
-                self._cancel_pending_timers()
-                self.cx = float(px)
-                self.cy = float(py)
-                self._dbg(f"_try_capture_pointer -> ({self.cx}, {self.cy})")
-                self.drawing_area.queue_draw()
-                return True
+
+        def _rebase_cursor_via_sway(self, seq: int) -> bool:
+            if seq != self._open_seq or not self.is_visible_menu:
+                return False
+            if self.cx is not None:
+                return False
+            ok = self._sway_run_command("seat - cursor move 0 0")
+            self._dbg(f"_rebase_cursor_via_sway seq={seq} ok={ok}")
+            return ok
+
+        def _rebase_cursor_if_needed(self, seq: int) -> bool:
+            self._rebase_timer_id = None
+            if seq != self._open_seq or not self.is_visible_menu or self.cx is not None:
+                return False
+            self._rebase_cursor_via_sway(seq)
             return False
 
         def _show_on_monitor(self, mon: Gdk.Monitor | None, seq: int) -> None:
@@ -603,20 +631,13 @@ def run_overlay(
             self.show_all()
             self.present()
             if self.cx is None:
-                GLib.idle_add(self._try_capture_pointer)
-                GLib.timeout_add(16, self._poll_capture_pointer, seq, 0)
+                # Never poll Gdk.Window.get_device_position() before a fresh wl_pointer event:
+                # GTK3 Wayland retains the previous click coords in GdkWaylandDevice across windows.
+                # Sway does not emit wl_pointer.enter on newly mapped EXCLUSIVE layer surfaces,
+                # so request a zero-delta cursor rebase via Sway IPC (with a short retry).
+                self._rebase_timer_id = GLib.timeout_add(45, self._rebase_cursor_if_needed, seq)
                 self._center_fallback_id = GLib.timeout_add(800, self._fallback_center_if_needed, seq)
             self.drawing_area.queue_draw()
-
-        def _poll_capture_pointer(self, seq: int, attempt: int) -> bool:
-            if seq != self._open_seq or not self.is_visible_menu or self.cx is not None:
-                return False
-            if self._try_capture_pointer():
-                return False
-            if attempt >= 14:
-                return False
-            GLib.timeout_add(16, self._poll_capture_pointer, seq, attempt + 1)
-            return False
 
         def _fallback_center_if_needed(self, seq: int) -> bool:
             self._center_fallback_id = None
@@ -642,6 +663,9 @@ def run_overlay(
             self._dbg(f"_on_probe_event seq={seq} type={event.type.value_name if hasattr(event, 'type') else '?'} ex={ex} ey={ey} widget={type(widget).__name__}")
             self._cancel_pending_timers()
             self._destroy_probes()
+            self._last_pointer_x = ex
+            self._last_pointer_y = ey
+            self._has_fresh_pointer = True
             self.cx = ex
             self.cy = ey
             self._show_on_monitor(mon, seq)
@@ -699,6 +723,7 @@ def run_overlay(
                 pwin.add(area)
                 self._probe_windows.append(pwin)
                 pwin.show_all()
+            self._rebase_timer_id = GLib.timeout_add(25, self._rebase_cursor_if_needed, seq)
             self._probe_timeout_id = GLib.timeout_add(180, self._on_probe_timeout, seq)
 
         def open_profile(
@@ -735,12 +760,18 @@ def run_overlay(
             self.cy = None
             self._last_pointer_x = None
             self._last_pointer_y = None
+            self._has_fresh_pointer = False
+            self._swaysock_hint = swaysock
+            self._rebase_sent = False
             self.selected = -1
             self.is_visible_menu = True
 
             if was_visible and visible_px is not None and visible_py is not None:
                 self.cx = visible_px
                 self.cy = visible_py
+                self._last_pointer_x = visible_px
+                self._last_pointer_y = visible_py
+                self._has_fresh_pointer = True
                 self._dbg(f"open_profile prof={prof} seq={seq} reused visible pointer=({visible_px}, {visible_py})")
                 self._show_on_monitor(self._detect_focused_monitor(swaysock=swaysock), seq)
                 return {"ok": True, "profile": prof, "pos_source": "visible_pointer", "cx": visible_px, "cy": visible_py}
@@ -771,6 +802,7 @@ def run_overlay(
             self.cy = None
             self._last_pointer_x = None
             self._last_pointer_y = None
+            self._has_fresh_pointer = False
             self.selected = -1
             self.stack.clear()
             if self._on_close_cb is not None:
@@ -787,8 +819,11 @@ def run_overlay(
         def _update_selection(self, x: float, y: float) -> None:
             self._last_pointer_x = x
             self._last_pointer_y = y
+            self._has_fresh_pointer = True
             if self.cx is None or self.cy is None:
+                self._cancel_pending_timers()
                 self.cx, self.cy = x, y
+                self._dbg(f"_update_selection set cx/cy=({self.cx}, {self.cy})")
             dx = x - self.cx
             dy = y - self.cy
             deadzone = float(self.theme.get("deadzone", 26.0))
@@ -807,6 +842,8 @@ def run_overlay(
             self.drawing_area.queue_draw()
 
         def _current_pointer_pos(self) -> tuple[float | None, float | None]:
+            if not self._has_fresh_pointer:
+                return None, None
             gdk_win = self.drawing_area.get_window() or self.get_window()
             if gdk_win is not None:
                 display = gdk_win.get_display()
@@ -865,23 +902,29 @@ def run_overlay(
             return False
 
         def on_map(self, *_args: Any) -> bool:
-            if self.cx is None:
-                self._try_capture_pointer()
+            if self.cx is None and not self._rebase_sent:
+                self._rebase_sent = True
+                seq = self._open_seq
+                GLib.idle_add(lambda: (self._rebase_cursor_via_sway(seq), False)[1])
             return False
 
         def on_enter(self, widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
             if not self.is_visible_menu:
                 return False
             self._dbg(f"on_enter cx={self.cx} ex={event.x} ey={event.y} mode={event.mode}")
+            alloc = widget.get_allocation()
+            if alloc.width <= 1 or alloc.height <= 1:
+                return False
+            ex, ey = float(event.x), float(event.y)
+            if ex == 0.0 and ey == 0.0:
+                return False
+            self._last_pointer_x = ex
+            self._last_pointer_y = ey
+            self._has_fresh_pointer = True
             if self.cx is None:
-                alloc = widget.get_allocation()
-                if alloc.width <= 1 or alloc.height <= 1:
-                    return False
-                ex, ey = float(event.x), float(event.y)
-                if ex == 0.0 and ey == 0.0:
-                    return False
                 self._cancel_pending_timers()
                 self.cx, self.cy = ex, ey
+                self._dbg(f"on_enter set cx/cy=({self.cx}, {self.cy})")
                 self.drawing_area.queue_draw()
             return False
 
@@ -1151,6 +1194,9 @@ def run_overlay(
                 win._cancel_pending_timers()
                 win.cx = visible_px
                 win.cy = visible_py
+                win._last_pointer_x = visible_px
+                win._last_pointer_y = visible_py
+                win._has_fresh_pointer = True
                 win._dbg(f"OverlayManager reused visible pointer=({visible_px}, {visible_py})")
                 win.drawing_area.queue_draw()
             return resp
