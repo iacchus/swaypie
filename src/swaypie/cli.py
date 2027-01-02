@@ -294,11 +294,12 @@ def run_overlay(
     class RadialOverlayWindow(Gtk.Window):
         ANGLE_OFFSET = -math.pi / 2.0
 
-        def __init__(self, config: dict[str, Any], icons: IconResolver, exit_on_close: bool = False) -> None:
+        def __init__(self, config: dict[str, Any], icons: IconResolver, exit_on_close: bool = False, on_close_cb: Any = None) -> None:
             super().__init__(type=Gtk.WindowType.TOPLEVEL)
             self.config = config
             self.icons = icons
             self.exit_on_close = exit_on_close
+            self._on_close_cb = on_close_cb
 
             self.active_profile = "default"
             self.release_button: int | None = None
@@ -354,11 +355,16 @@ def run_overlay(
             self.drawing_area.connect("button-release-event", self.on_button_release)
             self.add(self.drawing_area)
 
+            self.add_events(
+                Gdk.EventMask.ENTER_NOTIFY_MASK
+                | Gdk.EventMask.POINTER_MOTION_MASK
+            )
+            self.connect("enter-notify-event", self.on_enter)
+            self.connect("motion-notify-event", self.on_motion)
             self.connect("configure-event", self.on_configure)
             self.connect("map-event", self.on_map)
             self.connect("key-press-event", self.on_key_press)
             self.connect("delete-event", self.on_delete_event)
-            self.realize()
 
         @property
         def theme(self) -> dict[str, Any]:
@@ -577,8 +583,10 @@ def run_overlay(
             except Exception:
                 return False
             if (px != 0 or py != 0) and 0 <= px <= alloc.width and 0 <= py <= alloc.height:
+                self._cancel_pending_timers()
                 self.cx = float(px)
                 self.cy = float(py)
+                self._dbg(f"_try_capture_pointer -> ({self.cx}, {self.cy})")
                 self.drawing_area.queue_draw()
                 return True
             return False
@@ -595,7 +603,9 @@ def run_overlay(
             self.show_all()
             self.present()
             if self.cx is None:
-                self._center_fallback_id = GLib.timeout_add(500, self._fallback_center_if_needed, seq)
+                GLib.idle_add(self._try_capture_pointer)
+                GLib.timeout_add(16, self._poll_capture_pointer, seq, 0)
+                self._center_fallback_id = GLib.timeout_add(800, self._fallback_center_if_needed, seq)
             self.drawing_area.queue_draw()
 
         def _poll_capture_pointer(self, seq: int, attempt: int) -> bool:
@@ -763,7 +773,13 @@ def run_overlay(
             self._last_pointer_y = None
             self.selected = -1
             self.stack.clear()
-            self.hide()
+            if self._on_close_cb is not None:
+                try:
+                    self._on_close_cb(self)
+                except Exception:
+                    pass
+                self._on_close_cb = None
+            self.destroy()
             if self.exit_on_close:
                 Gtk.main_quit()
             return {"ok": True}
@@ -849,6 +865,8 @@ def run_overlay(
             return False
 
         def on_map(self, *_args: Any) -> bool:
+            if self.cx is None:
+                self._try_capture_pointer()
             return False
 
         def on_enter(self, widget: Gtk.Widget, event: Gdk.EventCrossing) -> bool:
@@ -1066,6 +1084,87 @@ def run_overlay(
 
             return True
 
+    class OverlayManager:
+        """Creates a fresh RadialOverlayWindow per open so GTK3/Wayland never reuses stale pointer coords."""
+
+        def __init__(self, config: dict[str, Any], icons: IconResolver, exit_on_close: bool = False) -> None:
+            self.config = config
+            self.icons = icons
+            self.exit_on_close = exit_on_close
+            self.active_win: RadialOverlayWindow | None = None
+            self._last_open_monotonic_us = 0
+
+        def _on_win_closed(self, win: RadialOverlayWindow) -> None:
+            if self.active_win is win:
+                self.active_win = None
+
+        def reload_config(self, config: dict[str, Any], cache_dir: Path) -> None:
+            self.config = config
+            self.icons.set_cache_dir(cache_dir)
+            if self.active_win is not None:
+                self.active_win.reload_config(config, cache_dir)
+
+        def open_profile(
+            self,
+            prof: str,
+            rel_btn: int | None = None,
+            swaysock: str | None = None,
+        ) -> dict[str, Any]:
+            now = GLib.get_monotonic_time()
+            prefs = self.config.get("preferences", {})
+            debounce_ms = prefs.get("debounce_ms", 120) if isinstance(prefs, dict) else 120
+            debounce_us = int(float(debounce_ms) * 1000)
+            if (
+                self.active_win is not None
+                and self.active_win.is_visible_menu
+                and (now - self._last_open_monotonic_us) < debounce_us
+            ):
+                return {"ok": True, "debounced": True}
+
+            profiles = self.config.get("profiles", {})
+            if prof not in profiles:
+                return {"ok": False, "error": f"Profile '{prof}' not found."}
+
+            visible_px: float | None = None
+            visible_py: float | None = None
+            if self.active_win is not None:
+                if self.active_win.is_visible_menu:
+                    visible_px, visible_py = self.active_win._current_pointer_pos()
+                old_win = self.active_win
+                self.active_win = None
+                old_win._on_close_cb = None
+                old_win._cancel_pending_timers()
+                old_win._destroy_probes()
+                old_win.is_visible_menu = False
+                old_win.destroy()
+
+            self._last_open_monotonic_us = now
+            win = RadialOverlayWindow(
+                self.config,
+                icons=self.icons,
+                exit_on_close=self.exit_on_close,
+                on_close_cb=self._on_win_closed,
+            )
+            self.active_win = win
+            resp = win.open_profile(prof=prof, rel_btn=rel_btn, swaysock=swaysock)
+            if visible_px is not None and visible_py is not None and win.cx is None:
+                win._cancel_pending_timers()
+                win.cx = visible_px
+                win.cy = visible_py
+                win._dbg(f"OverlayManager reused visible pointer=({visible_px}, {visible_py})")
+                win.drawing_area.queue_draw()
+            return resp
+
+        def close_menu(self) -> dict[str, Any]:
+            if self.active_win is not None:
+                return self.active_win.close_menu()
+            return {"ok": True}
+
+        def activate_from_external(self) -> dict[str, Any]:
+            if self.active_win is not None:
+                return self.active_win.activate_from_external()
+            return {"ok": True, "visible": False}
+
     class SocketOverlayServer:
         """AF_UNIX server integrated into the GTK main loop via GLib.io_add_watch."""
 
@@ -1197,7 +1296,7 @@ def run_overlay(
     cfg = tomllib.loads(config_path.read_text(encoding="utf-8"))
     cache_dir = resolve_icon_cache_dir(config_path, cfg, icon_cache_override)
     icons = IconResolver(cache_dir=cache_dir)
-    win = RadialOverlayWindow(cfg, icons=icons, exit_on_close=once)
+    win = OverlayManager(cfg, icons=icons, exit_on_close=once)
 
     server: SocketOverlayServer | None = None
     if not once:
