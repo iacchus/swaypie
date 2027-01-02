@@ -1335,7 +1335,7 @@ def launch_gui(
             items = self._current_items()
             theme = self.data.get("theme", DEFAULT_THEME)
             cache_dir = resolve_icon_cache_dir(self.config_path, self.data)
-            close_out = bool(self.config.get("preferences", {}).get("close_on_click_outside", False))
+            close_out = bool(self.data.get("preferences", {}).get("close_on_click_outside", False))
             self.preview_main.set_state(items, theme, cache_dir, close_on_click_outside=close_out)
             self.preview_theme.set_state(items, theme, cache_dir, close_on_click_outside=close_out)
 
